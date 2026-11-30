@@ -134,9 +134,8 @@ public:
     const double torque_user =
         excess * tau_x > 0.0 ? (1.0 - alpha) * tau_x : tau_x;
 
-    // Apply damping only when moving outward.
-    const double torque_damping =
-        excess * omega > 0.0 ? -damping_gain * c.inertia * omega : 0.0;
+    const double torque_damping = -damping_gain * c.inertia * omega;
+    // excess * omega > 0.0 ? -damping_gain * c.inertia * omega : 0.0;
 
     // Restoring torque using the small-angle approximation.
     const double torque_restoring =
