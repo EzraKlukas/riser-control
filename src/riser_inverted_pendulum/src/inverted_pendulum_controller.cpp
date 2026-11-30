@@ -69,7 +69,7 @@ Callback InvertedPendulumController::on_init() {
     auto_declare("lower_pendulum_angle_rad", defaults.lower_pendulum_angle_rad);
     auto_declare("upper_pendulum_angle_rad", defaults.upper_pendulum_angle_rad);
     auto_declare("viscosity", defaults.viscosity);
-    mass_override_kg_.store(auto_declare<double>("mass", 0.));
+    auto_declare("mass", defaults.mass);
     auto_declare("height", defaults.height);
     auto_declare("max_rate_rad_s", 0.);
     auto_declare("is_male", defaults.is_male);
@@ -94,14 +94,6 @@ Callback InvertedPendulumController::on_init() {
             }
           }
           return result;
-        });
-    // Cache only committed changes. Activation can read the current mass
-    // without taking the parameter service's lock.
-    mass_parameter_callback_ = get_node()->add_post_set_parameters_callback(
-        [this](const std::vector<rclcpp::Parameter> &parameters) {
-          for (const auto &parameter : parameters)
-            if (parameter.get_name() == "mass")
-              mass_override_kg_.store(parameter.as_double());
         });
   } catch (const std::exception &error) {
     RCLCPP_ERROR(get_node()->get_logger(), "%s", error.what());
@@ -133,9 +125,7 @@ InvertedPendulumController::on_configure(const rclcpp_lifecycle::State &) {
     parameters.upper_pendulum_angle_rad =
         node->get_parameter("upper_pendulum_angle_rad").as_double();
     parameters.viscosity = node->get_parameter("viscosity").as_double();
-    const double mass = mass_override_kg_.load();
-    if (!std::isfinite(mass) || mass < 0.)
-      throw std::invalid_argument("mass must be finite and nonnegative");
+    parameters.mass = node->get_parameter("mass").as_double();
     parameters.height = node->get_parameter("height").as_double();
     const double requested_rate =
         node->get_parameter("max_rate_rad_s").as_double();
@@ -239,11 +229,10 @@ InvertedPendulumController::on_activate(const rclcpp_lifecycle::State &) {
     reset();
     return Callback::ERROR;
   }
-  double mass = mass_override_kg_.load();
-  if (mass == 0.)
+  /* if (mass == 0.)
     mass = wrench_interface_.handles[MASS]->get_optional(1).value_or(
-        logic::Unavailable);
-  if (const auto *error = logic_.activate(mass)) {
+        logic::Unavailable); */
+  if (const auto *error = logic_.activate()) {
     RCLCPP_ERROR(get_node()->get_logger(), "%s", error);
     reset();
     return Callback::FAILURE;

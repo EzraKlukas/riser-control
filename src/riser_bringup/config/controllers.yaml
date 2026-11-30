@@ -62,7 +62,7 @@ ankle_wrench:
     matrix_transformation: true
     same_transformation: true
     # Row-major operations on force AND torque, retaining the physical axes.
-    symmetric_wrench_transformation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    symmetric_wrench_transformation: [0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0]
     left_wrench_transformation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
     right_wrench_transformation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
     scaling: true

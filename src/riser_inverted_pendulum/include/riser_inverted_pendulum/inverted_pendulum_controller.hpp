@@ -70,9 +70,6 @@ private:
   logic::InvertedPendulumLogic logic_;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr
       parameter_guard_;
-  rclcpp::node_interfaces::PostSetParametersCallbackHandle::SharedPtr
-      mass_parameter_callback_;
-  std::atomic<double> mass_override_kg_{0.};
   std::atomic<bool> active_{false};
 };
 } // namespace riser_inverted_pendulum_controller

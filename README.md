@@ -31,7 +31,7 @@ From the sourced workspace on your laptop:
 ```bash
 ros2 launch riser_bringup control.launch.py backend:=gazebo \
   plot:=false plot_telemetry:=true wrench_input:=false
-# In a second sourced terminal with the console's Qt environment active
+# In a second sourced terminal on the same ROS_DOMAIN_ID, with the console's Qt environment active
 ros2 run riser_motion g5_console --local-gazebo
 ```
 
@@ -39,6 +39,28 @@ Add `headless:=true` for server-only Gazebo. Startup loads the motion controller
 inactive. Start with the [motion and calibration procedure](src/riser_motion/README.md#bounded-motion).
 It includes the GUI sequence, motion CSVs, trace names, an isolated Gazebo test,
 and inhibited startup on riserms.
+
+`--local-gazebo` is the only console argument needed. The launch selects the
+backend with `backend:=gazebo` and enables motion profiles by default. If the
+console reports `Local Gazebo mode requires a Gazebo robot description`, it has
+yet to recognize the Gazebo hardware plugin in `/robot_description`.
+`ros2 control` talks directly to `/controller_manager` services, which can
+respond even when the console has received a different description or none at all.
+
+Check the retained robot description from the same terminal as the console:
+
+```bash
+ros2 topic info /robot_description --verbose
+ros2 topic echo /robot_description std_msgs/msg/String --once --timeout 5 \
+  --qos-durability transient_local --qos-reliability reliable --field data \
+  | grep -F '<plugin>'
+```
+
+Expect one publisher from this launch and a hardware plugin line containing
+`riser_gazebo/AngularSystem`. If the description is missing, check that
+`robot_state_publisher` is still running and visible with the console's ROS
+discovery settings. If several publishers share the topic, run the Gazebo launch
+and console together on an unused `ROS_DOMAIN_ID`.
 
 For a kinematic preview with sliders, use
 `ros2 launch riser_bringup view.launch.py`. For controller experiments without

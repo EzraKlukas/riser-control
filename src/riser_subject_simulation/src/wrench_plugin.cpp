@@ -1,11 +1,11 @@
 #include "riser_subject_simulation/wrench_plugin.hpp"
+#include <gz/msgs/double.pb.h>
+#include <gz/plugin/Register.hh>
 #include <gz/sim/Link.hh>
 #include <gz/sim/components/Link.hh>
 #include <gz/sim/components/Model.hh>
 #include <gz/sim/components/Name.hh>
 #include <gz/sim/components/ParentEntity.hh>
-#include <gz/msgs/double.pb.h>
-#include <gz/plugin/Register.hh>
 
 namespace riser_subject_simulation {
 void WorldWrench::Configure(const sim::Entity &,
@@ -43,12 +43,14 @@ void WorldWrench::PreUpdate(const sim::UpdateInfo &info,
 
 static Wrench msg_to_wrench(const gz::msgs::EntityWrench &msg) {
   Wrench wrench_;
-  wrench_.force_ = gz::math::Vector3d(msg.wrench().force().x(),
-                                            msg.wrench().force().y(),
-                                            msg.wrench().force().z());
-  wrench_.torque_ = gz::math::Vector3d(msg.wrench().torque().x(),
-                                             msg.wrench().torque().y(),
-                                             msg.wrench().torque().z());
+  // need to apply our transform here to translate into the coordinate frame we
+  // care about.
+  wrench_.force_ = gz::math::Vector3d(-1.0 * msg.wrench().force().x(),
+                                      -1.0 * msg.wrench().force().y(),
+                                      msg.wrench().force().z());
+  wrench_.torque_ = gz::math::Vector3d(-1.0 * msg.wrench().torque().x(),
+                                       -1.0 * msg.wrench().torque().y(),
+                                       msg.wrench().torque().z());
   return wrench_;
 }
 
@@ -83,7 +85,5 @@ void WorldWrench::resolve_target_link(sim::EntityComponentManager &ecm) {
 } // namespace riser_subject_simulation
 
 // Registers the class and its lifecycle interfaces so Gazebo can load it.
-GZ_ADD_PLUGIN(riser_subject_simulation::WorldWrench,
-                    gz::sim::System,
-                    gz::sim::ISystemConfigure,
-                    gz::sim::ISystemPreUpdate)
+GZ_ADD_PLUGIN(riser_subject_simulation::WorldWrench, gz::sim::System,
+              gz::sim::ISystemConfigure, gz::sim::ISystemPreUpdate)

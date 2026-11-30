@@ -32,7 +32,8 @@ struct UpdateResult {
 
 struct Parameters {
   double viscosity = 0.; // N m s / rad
-  double height = 1.80;
+  double height = 1.65;
+  double mass = 70.;
   double max_rate_rad_s = 0.; // Set from the configured robot model.
   double lower_pendulum_angle_rad = -0.12, upper_pendulum_angle_rad = 0.12;
   bool is_male = true; // for gender-based constants.
@@ -45,7 +46,7 @@ struct Parameters {
 struct Configuration {
   double viscosity = 0.;
   double gravity = 9.81;
-  double mass = 0.;
+  double mass = 70.;
   double inertia = 0.;
   double max_rate_rad_s = 0.;
   double com_height = 0.; // relative to floor
@@ -75,19 +76,19 @@ public:
     return nullptr;
   }
 
-  const char *activate(double mass) {
+  const char *activate() {
     if (!configured_)
       return "Logic has not been configured";
     const auto &p = parameters_;
-    if (!std::isfinite(mass) || mass <= 0.)
+    if (!std::isfinite(p.mass) || p.mass <= 0.)
       return "Set a positive mass in kilograms or use "
              "/ankle_wrench/measure_mass before activating";
     Configuration next;
     next.viscosity = p.viscosity;
-    next.mass = mass;
+    next.mass = p.mass;
     next.max_rate_rad_s = p.max_rate_rad_s;
     next.com_height = (p.is_male ? 0.56 : 0.54) * p.height;
-    next.inertia = (p.is_male ? 0.35 : 0.33) * mass * (p.height * p.height);
+    next.inertia = (p.is_male ? 0.35 : 0.33) * p.mass * (p.height * p.height);
     if (!std::isfinite(next.inertia) || next.inertia <= 0.)
       return "Calculated inertia must be positive and finite";
     configuration_ = next;
@@ -111,48 +112,43 @@ public:
       result.error = "Invalid state for the inverted pendulum";
       return result;
     }
-    /* NO ERROR FOR HITTING THE SOFTWARE LIMIT!
-if (inputs.angle.position <= parameters_.lower_pendulum_angle_rad ||
-    inputs.angle.position >= parameters_.upper_pendulum_angle_rad) {
-  result.error = "Pendulum angle reached its software limit";
-  return result;
-}
-    */
     const Configuration &c = configuration_;
 
-    const double torque_on_participant = -1.0 * inputs.ankle_wrench.T_x;
+    constexpr double soft_limit_width = 0.0174; // rad (~1 deg)
+    constexpr double damping_gain = 15.0;       // 1/s
 
-    // get the actual angle in that we selected for soft limit in place of
-    // reverse/forward_limit
+    const double theta = inputs.angle.position;
+    const double omega = inputs.angle.velocity;
+    const double tau_x = inputs.ankle_wrench.T_x;
+
+    // Signed angular displacement beyond the permitted range.
     const double theta_b =
-        std::clamp(inputs.angle.position, parameters_.lower_pendulum_angle_rad,
-                   parameters_.upper_pendulum_angle_rad); // 0.02 rad
+        std::clamp(theta, parameters_.lower_pendulum_angle_rad,
+                   parameters_.upper_pendulum_angle_rad);
+
+    const double excess = theta - theta_b;
     const double alpha =
-        std::clamp(std::abs(inputs.angle.position - theta_b) / 0.0174, 0.,
-                   1.); // linearly increasing once we get above 0.02 rad
+        std::clamp(std::abs(excess) / soft_limit_width, 0.0, 1.0);
 
-    const double s =
-        2 * (inputs.angle.position > 0) - 1.0; // the sign, is positive, so +1
-
+    // Attenuate user torque only when directed outward.
     const double torque_user =
-        (s * torque_on_participant > 0)
-            ? (1 - alpha) *
-                  torque_on_participant // negative, much bigger than one
-            : inputs.ankle_wrench.T_x;
+        excess * tau_x > 0.0 ? (1.0 - alpha) * tau_x : tau_x;
 
-    const double w_sign = 2 * (inputs.angle.velocity > 0) - 1;
-    const double damping_contribution =
-        w_sign * s > 0 ? 15 * s * c.inertia * inputs.angle.velocity : 0.;
+    // Apply damping only when moving outward.
+    const double torque_damping =
+        excess * omega > 0.0 ? -damping_gain * c.inertia * omega : 0.0;
+
+    // Restoring torque using the small-angle approximation.
+    const double torque_restoring =
+        -0.971 * c.mass * c.gravity * c.com_height * theta;
 
     const double torque_out =
-        torque_user - alpha * (0.971 * c.mass * c.gravity * c.com_height *
-                                   inputs.angle.position +
-                               damping_contribution);
+        torque_user + alpha * (torque_restoring + torque_damping);
 
     // The sensed reaction torque has the opposite sign to the model input.
     const double acceleration_rad_s2 =
         (0.971 * c.mass * c.gravity * c.com_height * inputs.angle.position -
-         c.viscosity * rate_command_rad_s_ + torque_out) /
+         c.viscosity * omega + torque_out) /
         c.inertia;
 
     const double next_rate_rad_s =
