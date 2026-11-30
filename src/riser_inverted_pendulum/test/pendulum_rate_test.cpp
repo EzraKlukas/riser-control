@@ -6,11 +6,15 @@ int main() {
   constexpr double test_rate_limit = 0.02;
   logic::Parameters parameters;
   parameters.max_rate_rad_s = test_rate_limit;
-  if (model.configure(parameters) || !model.activate(0.) || model.activate(70.))
+  parameters.mass = 0.;
+  if (model.configure(parameters) || !model.activate())
+    return 1;
+  parameters.mass = 70.;
+  if (model.configure(parameters) || model.activate())
     return 1;
 
   logic::Inputs inputs{};
-  inputs.ankle_wrench = {-30., 0., 1., true};
+  inputs.ankle_wrench = {30., 0., 1., true};
   const auto first = model.update(inputs, 1., 0.001);
   const auto second = model.update(inputs, 1.002, 0.002);
   const double rate = first.velocity_command;
@@ -20,12 +24,12 @@ int main() {
 
   if (model.update(inputs, 1.1, 0.1).velocity_command != test_rate_limit)
     return 1;
-  inputs.ankle_wrench.T_x = 30.;
+  inputs.ankle_wrench.T_x = -30.;
   if (model.update(inputs, 1.101, 0.001).velocity_command >= test_rate_limit)
     return 1;
 
   model.deactivate();
-  if (model.activate(70.))
+  if (model.activate())
     return 1;
   inputs.ankle_wrench.T_x = 0.;
   if (model.update(inputs, 2., 0.001).velocity_command != 0.)

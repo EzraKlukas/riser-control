@@ -37,8 +37,8 @@ int main(int argc, char **argv) {
       "foot_plate_pitch", "velocity", &rate);
   std::vector<hardware_interface::LoanedCommandInterface> commands;
   commands.emplace_back(command, nullptr);
-  // A positive physical ankle torque projects to negative toes-up torque.
-  // At zero mechanism angle it must produce a positive mechanism rate.
+  // A positive measured ankle torque projects to negative model torque
+  // and produces a negative rate at zero mechanism angle.
   std::array<double, 9> values{0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 1.0, 0.0};
   const std::array<std::string, 9> names{
       "foot_plate_pitch/position", "foot_plate_pitch/velocity",
@@ -56,25 +56,26 @@ int main(int argc, char **argv) {
   controller.assign_interfaces(std::move(commands), std::move(states));
   if (controller.on_activate(lifecycle) != Callback::FAILURE)
     return 4;
-  values[2] = 1;
-  if (controller.on_activate(lifecycle) != Callback::FAILURE || rate != 0.)
-    return 4;
   const auto set_mass = [&](double mass) {
     return controller.get_node()->set_parameter(rclcpp::Parameter("mass", mass)).successful;
   };
-  if (set_mass(-1.) || !set_mass(70.))
+  values[2] = 1;
+  if (set_mass(-1.) || !set_mass(0.) ||
+      controller.on_configure(lifecycle) != Callback::SUCCESS ||
+      controller.on_activate(lifecycle) != Callback::FAILURE || rate != 0.)
+    return 4;
+  if (!set_mass(70.) || controller.on_configure(lifecycle) != Callback::SUCCESS)
     return 4;
   if (controller.on_activate(lifecycle) != Callback::SUCCESS ||
       controller.update(rclcpp::Time(1000000000),
                         rclcpp::Duration::from_seconds(.001)) != Result::OK ||
-      !std::isfinite(rate) || rate <= 0)
+      !std::isfinite(rate) || rate >= 0)
     return 4;
   if (set_mass(75.) ||
       controller.get_node()->set_parameter(rclcpp::Parameter("mode", "ml")).successful)
     return 5;
   if (controller.on_deactivate(lifecycle) != Callback::SUCCESS || !set_mass(0.))
     return 6;
-  values[8] = 70.;
   if (controller.on_activate(lifecycle) != Callback::SUCCESS)
     return 6;
   controller.on_deactivate(lifecycle);

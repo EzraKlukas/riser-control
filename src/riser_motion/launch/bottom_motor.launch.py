@@ -41,9 +41,8 @@ def setup(context):
         "commissioning_disabled",
     ]
     values = {key: LaunchConfiguration(key).perform(context) for key in keys}
-    profile = yaml.safe_load(
-        Path(LaunchConfiguration("axes_file").perform(context)).read_text()
-    )
+    axes_file = Path(LaunchConfiguration("axes_file").perform(context))
+    profile = yaml.safe_load(axes_file.read_text())
     speed_cap = float(profile["max_velocity_m_s"])
     travel_cap = float(profile["max_travel_m"])
     acceleration_cap = float(profile["max_acceleration_m_s2"])
@@ -159,9 +158,15 @@ def setup(context):
             for key in ("position", "serial", "alias"):
                 values[name + "_motor_" + key] = str(axis[key])
     if backend == "real" and "bottom" in enabled:
-        angular_speed_cap = float(profile.get("footplate_rate_multiplier", 10.0)) * speed_cap
+        rate_multiplier = float(profile.get("footplate_rate_multiplier", 10.0))
+        angular_speed_cap = rate_multiplier * speed_cap
         if not isfinite(angular_speed_cap) or angular_speed_cap <= 0:
-            raise ValueError("Invalid footplate angular speed cap")
+            raise ValueError(
+                f"Invalid footplate angular speed cap in {axes_file} "
+                f"(footplate_rate_multiplier={rate_multiplier:g}, "
+                f"max_velocity_m_s={speed_cap:g}, cap={angular_speed_cap:g} rad/s). "
+                "Set footplate_rate_multiplier to a positive finite number."
+            )
         model = (
             Path(get_package_share_directory("riser_bringup"))
             / "urdf/model/kinematics.yaml"
@@ -179,14 +184,18 @@ def setup(context):
             f'velocity="{angular_speed_cap}" effort="{pitch["effort"]}"/></joint>'
         )
         direction = LaunchConfiguration("footplate_direction").perform(context)
-        gain = float(LaunchConfiguration("footplate_position_gain_s_inv").perform(context))
+        gain = float(
+            LaunchConfiguration("footplate_position_gain_s_inv").perform(context)
+        )
         if (
             (direction and float(direction) not in (-1, 1))
             or not isfinite(gain)
             or gain < 0
             or (gain > 0 and not direction)
         ):
-            raise ValueError("Footplate commands require direction ±1 and a nonnegative position gain")
+            raise ValueError(
+                "Footplate commands require direction ±1 and a nonnegative position gain"
+            )
         values.update(
             footplate_lower_rad=str(pitch["lower"]),
             footplate_upper_rad=str(pitch["upper"]),
@@ -204,7 +213,10 @@ def setup(context):
             '<state_interface name="velocity"/><state_interface name="valid"/>'
             '<state_interface name="reverse_limit"/><state_interface name="forward_limit"/></joint>'
         )
-        for name, mode in [("angle_profile", "velocity"), ("angle_position_profile", "position")]:
+        for name, mode in [
+            ("angle_profile", "velocity"),
+            ("angle_position_profile", "position"),
+        ]:
             if not direction or (mode == "position" and gain == 0):
                 continue
             controllers.append(name)
@@ -220,10 +232,19 @@ def setup(context):
         if backend != "real" or "bottom" not in enabled:
             raise ValueError("Force-plate aggregation requires the real bottom axis")
         bringup_config = yaml.safe_load(
-            (Path(get_package_share_directory("riser_bringup")) / "config/controllers.yaml").read_text()
+            (
+                Path(get_package_share_directory("riser_bringup"))
+                / "config/controllers.yaml"
+            ).read_text()
         )
-        for name in ("ankle_wrench", "ankle_wrench_plot_broadcaster", "inverted_pendulum"):
-            manager_params[name] = bringup_config["controller_manager"]["ros__parameters"][name]
+        for name in (
+            "ankle_wrench",
+            "ankle_wrench_plot_broadcaster",
+            "inverted_pendulum",
+        ):
+            manager_params[name] = bringup_config["controller_manager"][
+                "ros__parameters"
+            ][name]
             if name in bringup_config:
                 config[name] = bringup_config[name]
         config["ankle_wrench"]["ros__parameters"].update(
@@ -241,12 +262,18 @@ def setup(context):
         matrix = bridge["inverse_sensitivity_si_by_serial"][serial]
         if len(matrix) != 6 or any(len(row) != 6 for row in matrix):
             raise ValueError("Left force-plate calibration requires a 6 × 6 matrix")
-        values["elm_left_matrix"] = " ".join(str(value) for row in matrix for value in row)
+        values["elm_left_matrix"] = " ".join(
+            str(value) for row in matrix for value in row
+        )
         gains, excitation = bridge["msa6_gain"], bridge["msa6_excitation_v"]
-        if len(gains) != 3 or len(excitation) != 3 or any(
-            not isfinite(value) or value <= 0 for value in [*gains, *excitation]
+        if (
+            len(gains) != 3
+            or len(excitation) != 3
+            or any(not isfinite(value) or value <= 0 for value in [*gains, *excitation])
         ):
-            raise ValueError("MSA-6 gain and excitation need three positive values each")
+            raise ValueError(
+                "MSA-6 gain and excitation need three positive values each"
+            )
         values["elm_gain_excitation"] = " ".join(
             str(gain * volts) for gain, volts in zip(gains, excitation)
         )
@@ -338,7 +365,12 @@ def setup(context):
             Node(
                 package="controller_manager",
                 executable="spawner",
-                arguments=["ankle_wrench", "ankle_wrench_plot_broadcaster", "--param-file", config],
+                arguments=[
+                    "ankle_wrench",
+                    "ankle_wrench_plot_broadcaster",
+                    "--param-file",
+                    config,
+                ],
                 output="screen",
             )
         )
@@ -372,8 +404,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "axes_file",
             default_value=str(
-                Path(get_package_share_directory("riser_motion"))
-                / "config/axes.yaml"
+                Path(get_package_share_directory("riser_motion")) / "config/axes.yaml"
             ),
         ),
         DeclareLaunchArgument("enabled_axes", default_value=""),
@@ -397,8 +428,12 @@ def generate_launch_description():
         )
     ]
     args.append(
-        DeclareLaunchArgument("force_plates", default_value="false", choices=["true", "false"])
+        DeclareLaunchArgument(
+            "force_plates", default_value="false", choices=["true", "false"]
+        )
     )
     args.append(DeclareLaunchArgument("footplate_direction", default_value=""))
-    args.append(DeclareLaunchArgument("footplate_position_gain_s_inv", default_value="0"))
+    args.append(
+        DeclareLaunchArgument("footplate_position_gain_s_inv", default_value="0")
+    )
     return LaunchDescription(args + [OpaqueFunction(function=setup)])

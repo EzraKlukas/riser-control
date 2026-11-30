@@ -46,7 +46,9 @@ def setup(context):
     human = LaunchConfiguration("human").perform(context) == "true"
     if human and backend != "gazebo":
         raise ValueError("The simulated participant requires backend:=gazebo")
-    motion = backend == "gazebo" and (calibrate or LaunchConfiguration("motion").perform(context) == "true")
+    motion = backend == "gazebo" and (
+        calibrate or LaunchConfiguration("motion").perform(context) == "true"
+    )
     if calibrate and backend == "mock":
         raise ValueError("Calibration requires Gazebo or EtherCAT travel switches")
     if mode.startswith("actuator_") and backend != "gazebo":
@@ -57,9 +59,15 @@ def setup(context):
     wrench_input = LaunchConfiguration("wrench_input").perform(context) == "true"
     sim = backend == "gazebo"
     motor_axes = ("top", "torso", "hip", "bottom")
-    enabled = [axis.strip() for axis in selection.split(",")] if sim and selection else motor_axes
+    enabled = (
+        [axis.strip() for axis in selection.split(",")]
+        if sim and selection
+        else motor_axes
+    )
     if len(set(enabled)) != len(enabled) or not set(enabled) <= set(motor_axes):
-        raise ValueError("Select one to four unique enabled_axes from top, torso, hip, bottom")
+        raise ValueError(
+            "Select one to four unique enabled_axes from top, torso, hip, bottom"
+        )
     masked = sim and len(enabled) < len(motor_axes)
     available = {f"{axis}_motor" for axis in enabled}
     if "top" in enabled:
@@ -77,48 +85,73 @@ def setup(context):
         config = yaml.safe_load(Path(controllers).read_text())
     if motion:
         motion_config = yaml.safe_load(
-            Path(LaunchConfiguration("g5_controllers_file").perform(context)).read_text()
+            Path(
+                LaunchConfiguration("g5_controllers_file").perform(context)
+            ).read_text()
         )
         manager = config["controller_manager"]["ros__parameters"]
-        manager["calibration_controller"] = {"type": "riser_calibration/CalibrationController"}
+        manager["calibration_controller"] = {
+            "type": "riser_calibration/CalibrationController"
+        }
         config["calibration_controller"] = {
-            "ros__parameters": {"speed_m_s": .045, "max_velocity_m_s": .05, "max_travel_m": .70}
+            "ros__parameters": {
+                "speed_m_s": 0.045,
+                "max_velocity_m_s": 0.05,
+                "max_travel_m": 0.70,
+            }
         }
         manager["g5_plot"] = deepcopy(manager["joint_state_broadcaster"])
         config["g5_plot"] = {
-            "ros__parameters": {"update_rate": 25, "use_urdf_to_filter": False, "use_local_topics": True}
+            "ros__parameters": {
+                "update_rate": 25,
+                "use_urdf_to_filter": False,
+                "use_local_topics": True,
+            }
         }
         if human:
             participant = Path(get_package_share_directory("riser_human_balance"))
-            pendulum = yaml.safe_load((participant / "config/pendulum.yaml").read_text())
-            config.setdefault("inverted_pendulum", {}).setdefault("ros__parameters", {}).update(
-                pendulum["inverted_pendulum"]["ros__parameters"]
+            pendulum = yaml.safe_load(
+                (participant / "config/pendulum.yaml").read_text()
             )
-        balance = config.setdefault("inverted_pendulum", {}).setdefault("ros__parameters", {})
-        balance["read_time_interface"] = "RiserSystem/read_time"
-        balance_axis = {"footplate": "foot_plate_pitch", "backboard": "backboard_pitch"}.get(
-            balance.get("mode", "footplate")
+            config.setdefault("inverted_pendulum", {}).setdefault(
+                "ros__parameters", {}
+            ).update(pendulum["inverted_pendulum"]["ros__parameters"])
+        balance = config.setdefault("inverted_pendulum", {}).setdefault(
+            "ros__parameters", {}
         )
+        balance["read_time_interface"] = "RiserSystem/read_time"
+        balance_axis = {
+            "footplate": "foot_plate_pitch",
+            "backboard": "backboard_pitch",
+        }.get(balance.get("mode", "footplate"))
         inactive = ["calibration_controller"]
         if balance_axis is None or balance_axis in available:
             inactive.append("inverted_pendulum")
         types = motion_config["controller_manager"]["ros__parameters"]
         profile_speed_m_s = 0.03
         for joint, profile in [
-            ("bottom_motor", "motor_profile"), ("top_motor", "top_profile"),
-            ("torso_motor", "torso_profile"), ("hip_motor", "hip_profile"),
-            ("foot_plate_pitch", "angle_profile"), ("backboard_pitch", "backboard_profile"),
+            ("bottom_motor", "motor_profile"),
+            ("top_motor", "top_profile"),
+            ("torso_motor", "torso_profile"),
+            ("hip_motor", "hip_profile"),
+            ("foot_plate_pitch", "angle_profile"),
+            ("backboard_pitch", "backboard_profile"),
             ("ml_angle", "ml_profile"),
         ]:
             if joint not in available:
                 continue
             for mode_name in ("velocity", "position"):
-                name = profile if mode_name == "velocity" else profile.replace("_profile", "_position_profile")
+                name = (
+                    profile
+                    if mode_name == "velocity"
+                    else profile.replace("_profile", "_position_profile")
+                )
                 manager[name] = deepcopy(types["motor_profile"])
                 config[name] = deepcopy(motion_config["motor_profile"])
                 params = config[name]["ros__parameters"]
                 params.update(
-                    joint=joint, command_mode=mode_name,
+                    joint=joint,
+                    command_mode=mode_name,
                     read_time_interface="RiserSystem/read_time",
                 )
                 if joint != "foot_plate_pitch":
@@ -126,23 +159,39 @@ def setup(context):
                         params["max_velocity_m_s"] = profile_speed_m_s
                     else:
                         params["max_velocity_rad_s"] = 10 * profile_speed_m_s
-                    params.update(max_travel_m=.05, max_acceleration_m_s2=.12)
+                    params.update(max_travel_m=0.05, max_acceleration_m_s2=0.12)
                 inactive.append(name)
     if masked:
-        for name in ("riser_position_controller", "riser_velocity_controller",
-                     "riser_actuator_position_controller", "riser_actuator_velocity_controller"):
+        for name in (
+            "riser_position_controller",
+            "riser_velocity_controller",
+            "riser_actuator_position_controller",
+            "riser_actuator_velocity_controller",
+        ):
             params = config.get(name, {}).get("ros__parameters", {})
             if "joints" in params:
-                params["joints"] = [joint for joint in params["joints"] if joint in available]
+                params["joints"] = [
+                    joint for joint in params["joints"] if joint in available
+                ]
                 if name == chosen:
                     spawn_chosen = bool(params["joints"])
     if motion or masked:
         with NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as stream:
             yaml.safe_dump(config, stream)
             controllers = stream.name
-        cleanup.append(RegisterEventHandler(OnShutdown(on_shutdown=[
-            OpaqueFunction(function=lambda context: Path(controllers).unlink(missing_ok=True))
-        ])))
+        cleanup.append(
+            RegisterEventHandler(
+                OnShutdown(
+                    on_shutdown=[
+                        OpaqueFunction(
+                            function=lambda context: Path(controllers).unlink(
+                                missing_ok=True
+                            )
+                        )
+                    ]
+                )
+            )
+        )
     plot_telemetry = LaunchConfiguration("plot_telemetry").perform(context) == "true"
     # having parsed command line inputs, we parse urdf, first conforming the xml to the inputs.
     description = xacro.process_file(
@@ -275,11 +324,21 @@ def setup(context):
     )
 
     if inactive:
-        actions.append(Node(
-            package="controller_manager", executable="spawner",
-            arguments=[*inactive, "--inactive", "--controller-manager-timeout", "120",
-                       "--param-file", controllers], output="screen",
-        ))
+        actions.append(
+            Node(
+                package="controller_manager",
+                executable="spawner",
+                arguments=[
+                    *inactive,
+                    "--inactive",
+                    "--controller-manager-timeout",
+                    "120",
+                    "--param-file",
+                    controllers,
+                ],
+                output="screen",
+            )
+        )
 
     if plot:
         actions.append(Node(package="plotjuggler", executable="plotjuggler"))
@@ -332,10 +391,13 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument("force_plate_rate", default_value="1000"),
             DeclareLaunchArgument(
-                "enabled_axes", default_value="",
+                "enabled_axes",
+                default_value="",
                 description="Comma-separated motor names. Gazebo defaults to all four.",
             ),
-            DeclareLaunchArgument("motion", default_value="true", choices=["true", "false"]),
+            DeclareLaunchArgument(
+                "motion", default_value="true", choices=["true", "false"]
+            ),
             DeclareLaunchArgument(
                 "human", default_value="false", choices=["true", "false"]
             ),
