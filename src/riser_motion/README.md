@@ -149,9 +149,9 @@ On the laptop, use the same ROS domain and DDS configuration and open
 `bottom_motor` and check the live carriage fields. **Choose / preview CSV**
 can validate a velocity file against the inactive riserms controller. In
 **System**, confirm that calibration, profile and balance controllers are
-inactive when configured. Add `footplate_direction:=1` or
-`footplate_direction:=-1` once the encoder sign is known to include the
-footplate and balance controllers. Keep the inhibit for this checkout. Profile activation is expected
+inactive when configured. The real bottom axis exposes footplate velocity
+control, and `force_plates:=true` includes the balance controller. Keep the
+inhibit for this checkout. Profile activation is expected
 to fail while inhibited. The **System** and **Data** tabs retain host
 maintenance and trial operations over SSH.
 
@@ -298,9 +298,8 @@ when the drive sends valid feedback. Verify setup level at the measured
 midpoint as a separate commissioning check.
 
 Before any powered real angular test, independently verify carriage
-polarity. Use `footplate_direction:=1` when positive bottom carriage motion
-raises the toes and `footplate_direction:=-1` when it lowers them. This setting
-relates signed encoder travel to CAD carriage stroke. Keep `footplate_position_gain_s_inv` zero until
+polarity. Positive bottom carriage motion must raise the toes. Keep
+`footplate_position_gain_s_inv` zero until
 the existing position loop has been commissioned. Confirm drive enable and
 brake sequencing, switch polarity, loss of feedback, midpoint level, the
 toes-up transmission sign, and fresh force acquisition under supervision.

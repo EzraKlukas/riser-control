@@ -157,7 +157,6 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
   parameters["footplate_lower_rad"] = "-0.45";
   parameters["footplate_upper_rad"] = "0.20";
   parameters["footplate_rate_rad_s"] = "0.2";
-  parameters["footplate_direction"] = "1"; // Positive carriage motion raises the toes.
   parameters["footplate_position_gain_s_inv"] = "2";
   riser_hardware::BottomCsvSystem hw;
   rclcpp_lifecycle::State state;

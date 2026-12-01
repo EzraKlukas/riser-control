@@ -3,12 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <riser_kinematics/mapping.hpp>
-#include <tuple>
 
 namespace riser_hardware {
 struct FootplatePitch {
   riser_kinematics::Axis mapping;
-  double zero_m = 0, direction = 0, lower_m = 0, upper_m = 0;
+  double zero_m = 0, lower_m = 0, upper_m = 0;
   double cad_lower_m = 0, cad_upper_m = 0;
   double rate_limit = 0, position_gain = 0;
   double position = 0, velocity = 0, valid = 0, jacobian = 0;
@@ -16,11 +15,9 @@ struct FootplatePitch {
   double position_command = 0, velocity_command = 0;
   bool homed = false;
 
-  bool configure(riser_kinematics::Domain angles, double rate, double sign,
-                 double gain) {
+  bool configure(riser_kinematics::Domain angles, double rate, double gain) {
     using namespace riser_kinematics;
-    if (!(angles.lower < 0 && angles.upper > 0) || (sign != 1 && sign != -1) ||
-        !(rate > 0) || gain < 0 ||
+    if (!(angles.lower < 0 && angles.upper > 0) || !(rate > 0) || gain < 0 ||
         mapping.configure(canonical_geometry()[FootPitch], angles) !=
             Error::None)
       return false;
@@ -28,9 +25,8 @@ struct FootplatePitch {
     const auto hi = mapping.forward(angles.upper);
     if (!lo || !hi || lo.jacobian * hi.jacobian <= 0)
       return false;
-    std::tie(cad_lower_m, cad_upper_m) =
-        std::minmax({sign * lo.position, sign * hi.position});
-    direction = sign;
+    cad_lower_m = std::min(lo.position, hi.position);
+    cad_upper_m = std::max(lo.position, hi.position);
     rate_limit = rate;
     position_gain = gain;
     return true;
@@ -51,19 +47,18 @@ struct FootplatePitch {
     homed &= feedback;
     const auto neutral = mapping.forward(0.);
     const double mechanism_sign = riser_kinematics::kFootPitchMechanismSign;
-    const bool positive =
-        neutral && direction * neutral.jacobian * mechanism_sign > 0;
+    const bool positive = neutral && neutral.jacobian * mechanism_sign > 0;
     forward_limit = positive ? forward : reverse;
     reverse_limit = positive ? reverse : forward;
     if (homed) {
       const auto angle =
-          mapping.inverse(direction * (carriage_m - zero_m),
-                          mechanism_sign * position, direction * carriage_rate);
+          mapping.inverse(carriage_m - zero_m, mechanism_sign * position,
+                          carriage_rate);
       if (angle) {
         position = mechanism_sign * angle.position;
         velocity = mechanism_sign * angle.velocity;
-        jacobian = direction * angle.jacobian *
-                   mechanism_sign; // Encoder metres per mechanism radian.
+        // Encoder metres per mechanism radian.
+        jacobian = angle.jacobian * mechanism_sign;
         valid = 1;
         return;
       }
@@ -82,7 +77,7 @@ struct FootplatePitch {
       if (!target)
         return NAN;
       const double setpoint =
-          std::clamp(zero_m + direction * target.position, lower_m, upper_m);
+          std::clamp(zero_m + target.position, lower_m, upper_m);
       speed = (setpoint - carriage_m) * position_gain;
     }
     if (!std::isfinite(speed))

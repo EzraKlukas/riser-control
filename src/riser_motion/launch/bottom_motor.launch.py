@@ -183,30 +183,21 @@ def setup(context):
             f'<limit lower="{lower}" upper="{upper}" '
             f'velocity="{angular_speed_cap}" effort="{pitch["effort"]}"/></joint>'
         )
-        direction = LaunchConfiguration("footplate_direction").perform(context)
         gain = float(
             LaunchConfiguration("footplate_position_gain_s_inv").perform(context)
         )
-        if (
-            (direction and float(direction) not in (-1, 1))
-            or not isfinite(gain)
-            or gain < 0
-            or (gain > 0 and not direction)
-        ):
-            raise ValueError(
-                "Footplate commands require direction ±1 and a nonnegative position gain"
-            )
+        if not isfinite(gain) or gain < 0:
+            raise ValueError("Footplate position gain must be finite and nonnegative")
         values.update(
             footplate_lower_rad=str(pitch["lower"]),
             footplate_upper_rad=str(pitch["upper"]),
             footplate_rate_rad_s=str(angular_speed_cap),
-            footplate_direction=direction,
             footplate_position_gain_s_inv=str(gain),
         )
         position_command = '<command_interface name="position"/>' if gain > 0 else ""
-        velocity_command = '<command_interface name="velocity"/>' if direction else ""
         resources.append(
-            f'<joint name="foot_plate_pitch">{position_command}{velocity_command}'
+            f'<joint name="foot_plate_pitch">{position_command}'
+            '<command_interface name="velocity"/>'
             f'<param name="lower">{lower}</param><param name="upper">{upper}</param>'
             f'<param name="velocity_limit">{angular_speed_cap}</param>'
             '<state_interface name="position"/>'
@@ -217,7 +208,7 @@ def setup(context):
             ("angle_profile", "velocity"),
             ("angle_position_profile", "position"),
         ]:
-            if not direction or (mode == "position" and gain == 0):
+            if mode == "position" and gain == 0:
                 continue
             controllers.append(name)
             manager_params[name] = deepcopy(controller_type)
@@ -250,8 +241,7 @@ def setup(context):
         config["ankle_wrench"]["ros__parameters"].update(
             read_time_interface="BottomMotor/read_time", right_plate_enabled=False
         )
-        if values["footplate_direction"]:
-            controllers.append("inverted_pendulum")
+        controllers.append("inverted_pendulum")
         calibration_file = (
             Path(get_package_share_directory("riser_bringup"))
             / "config/force_plate_wrench_calibration.yaml"
@@ -432,7 +422,6 @@ def generate_launch_description():
             "force_plates", default_value="false", choices=["true", "false"]
         )
     )
-    args.append(DeclareLaunchArgument("footplate_direction", default_value=""))
     args.append(
         DeclareLaunchArgument("footplate_position_gain_s_inv", default_value="0")
     )

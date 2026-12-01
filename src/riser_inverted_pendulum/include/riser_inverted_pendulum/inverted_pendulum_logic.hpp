@@ -34,8 +34,8 @@ struct Parameters {
   double viscosity = 0.; // N m s / rad
   double height = 1.65;
   double mass = 70.;
-  double max_rate_rad_s = 0.; // Set from the configured robot model.
-  double lower_pendulum_angle_rad = -0.12, upper_pendulum_angle_rad = 0.12;
+  double max_rate_rad_s = 0.1; // Set from the configured robot model.
+  double lower_pendulum_angle_rad = -0.02, upper_pendulum_angle_rad = 0.02;
   bool is_male = true; // for gender-based constants.
   // to add and implement later: inertia gain, footplate scaling, backboard
   // scaling, ml scaling, b scaling, gravity, halt-based params, ankle width,

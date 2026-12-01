@@ -330,7 +330,7 @@ public:
       if (has_pitch_velocity_ &&
           !pitch_.configure(
               {number("footplate_lower_rad"), number("footplate_upper_rad")},
-              number("footplate_rate_rad_s"), number("footplate_direction"),
+              number("footplate_rate_rad_s"),
               number("footplate_position_gain_s_inv")))
         throw std::invalid_argument("Invalid footplate calibration");
       master_ = ecrt_request_master(integer("master_index"));
