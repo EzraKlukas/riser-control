@@ -59,8 +59,8 @@ using Limits = std::array<JointLimit, PublicJointCount>;
 // commits outputs only after all mapping and limit checks succeed.
 class ReferenceMapping {
 public:
-  kin::Error configure(const Limits &limits, std::array<double, 2> heights,
-                       const kin::Coordinates &neutral_cad) noexcept {
+  kin::Error configure(const Limits &limits, const std::string &anthropometry,
+                       const kin::Coordinates &neutral_cad) {
     ready_ = false;
     for (const auto &l : limits)
       if (!std::isfinite(l.lower) || !std::isfinite(l.upper) ||
@@ -98,10 +98,20 @@ public:
       neutral_stroke_[i] = zero.position;
     }
     const auto error =
-        ml_.configure(heights, {limits[Ml].lower, limits[Ml].upper});
-    ready_ = error == kin::Error::None;
+        ml_.configure(anthropometry, {limits[Ml].lower, limits[Ml].upper});
+    if (error != kin::Error::None)
+      return error;
+    for (const auto axis : {kin::TorsoLateral, kin::HipLateral}) {
+      if (!bounded(PublicForAxis[axis], -ml_.gain() * limits[Ml].upper,
+                   ml_.gain() * limits[Ml].velocity) ||
+          !bounded(PublicForAxis[axis], -ml_.gain() * limits[Ml].lower, 0.))
+        return kin::Error::InvalidConfiguration;
+    }
+    ready_ = true;
     return error;
   }
+
+  double ml_gain() const noexcept { return ml_.gain(); }
 
   // q is [backboard angle, torso slide, hip slide, footplate angle], from
   // operational neutral. Return s=f(q+neutral)-f(neutral), sdot=J*qdot and

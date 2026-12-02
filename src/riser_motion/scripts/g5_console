@@ -169,7 +169,7 @@ class Console(W.QWidget):
             system,
             {
                 k.title(): lambda k=k: self.lifecycle(k)
-                for k in ["load", "configure", "activate", "deactivate", "unload"]
+                for k in ["load", "configure", "activate", "deactivate", "unconfigure", "unload"]
             },
         )
         self.param_node = self.field(system, "Parameter node", "/motor_profile")
@@ -269,7 +269,7 @@ class Console(W.QWidget):
         if hw is None:
             return
         self.hw = {p.get("name"): p.text for p in hw.findall("param")}
-        self.real = hw.findtext("plugin") == "riser_hardware/BottomCsvSystem"
+        self.real = hw.findtext("plugin") == "riser_hardware/RiserSystem"
         self.gazebo = hw.findtext("plugin") == "riser_gazebo/AngularSystem"
         self.rings = {
             k.removesuffix("_position"): int(v, 0)
@@ -774,6 +774,7 @@ class Console(W.QWidget):
             "configure": ["set_controller_state", name, "inactive"],
             "activate": ["set_controller_state", name, "active"],
             "deactivate": ["set_controller_state", name, "inactive"],
+            "unconfigure": ["set_controller_state", name, "unconfigured"],
             "unload": ["unload_controller", name],
         }
         self.run(["ros2", "control", *args[k]])
@@ -782,17 +783,17 @@ class Console(W.QWidget):
         if k == "set":
             self.require_backend()
         node = self.param_node.text()
-        if k == "set" and self.param_descriptor and self.param_descriptor.read_only:
-            raise ValueError("Parameter is read-only")
-        if k == "set" and node.strip("/") + "  active" in self.snapshot.get(
-            "controllers", ""
+        parameter = self.param.text()
+        if (
+            k == "set"
+            and self.param_key == (node.strip(), parameter.strip())
+            and self.param_descriptor
+            and self.param_descriptor.read_only
         ):
-            raise ValueError(
-                "Deactivate the controller before changing its configuration"
-            )
+            raise ValueError("Parameter is read-only")
         self.run(
             ["ros2", "param", k, node]
-            + ([] if k == "list" else [self.param.text()])
+            + ([] if k == "list" else [parameter])
             + ([self.value.text()] if k == "set" else [])
         )
 
@@ -804,7 +805,7 @@ class Console(W.QWidget):
                 "ros2",
                 "control",
                 "set_hardware_component_state",
-                "BottomMotor",
+                "RiserSystem",
                 "inactive",
             ]
         )

@@ -111,7 +111,7 @@ class MotionCheck:
     def run(self, already_homed):
         self.wait(lambda: bool(self.description), 15, "robot description")
         assert "riser_gazebo/AngularSystem" in self.description
-        assert "riser_hardware/BottomCsvSystem" not in self.description
+        assert "riser_hardware/RiserSystem" not in self.description
         names = ("calibration_controller", "motor_profile", "motor_position_profile",
                  "angle_profile", "angle_position_profile", "inverted_pendulum")
         end = time.monotonic() + 45

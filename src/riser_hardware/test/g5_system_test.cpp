@@ -1,6 +1,6 @@
 // Link this executable to the mock IgH functions below. It never opens a master
 // device.
-#include "../src/bottom_csv_system.cpp"
+#include "../src/riser_system.cpp"
 #include <array>
 #include <unordered_map>
 
@@ -121,6 +121,8 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
     hardware_interface::ComponentInfo joint;
     joint.name = std::array<std::string, 4>{"bottom_motor", "top_motor",
                                             "torso_motor", "hip_motor"}[i];
+    if (enabled == 3 && i == 1)
+      joint.name = "hip_motor";
     keys.push_back(joint.name + "/velocity");
     hardware_interface::InterfaceInfo iface;
     for (const auto *name : {"velocity", "calibration_midpoint", "calibration_half_travel"}) {
@@ -153,13 +155,28 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
       pitch.command_interfaces.push_back(iface);
   }
   info.joints.push_back(pitch);
+  if (enabled == 3) {
+    hardware_interface::ComponentInfo ml;
+    ml.name = "ml_angle";
+    hardware_interface::InterfaceInfo velocity;
+    velocity.name = "velocity";
+    ml.command_interfaces.push_back(velocity);
+    info.joints.push_back(ml);
+  }
   auto &parameters = info.hardware_parameters;
   parameters["footplate_lower_rad"] = "-0.45";
   parameters["footplate_upper_rad"] = "0.20";
   parameters["footplate_rate_rad_s"] = "0.2";
   parameters["footplate_direction"] = "1"; // Positive carriage motion raises the toes.
   parameters["footplate_position_gain_s_inv"] = "2";
-  riser_hardware::BottomCsvSystem hw;
+  if (enabled == 3) {
+    parameters["ml_lower_rad"] = "-0.18";
+    parameters["ml_upper_rad"] = "0.18";
+    parameters["ml_rate_rad_s"] = "0.05";
+    parameters["ml_max_separation_m"] = "0.003";
+    parameters["ml_anthropometry"] = "1.65 .56 .50 .28 .16 .14 .54";
+  }
+  riser_hardware::RiserSystem hw;
   rclcpp_lifecycle::State state;
   if (hw.on_init(params) != Callback::SUCCESS)
     return 1;
@@ -257,6 +274,39 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
         return 22;
     }
   }
+  if (enabled == 3 && !inhibited) {
+    const std::string ml = "ml_angle/velocity";
+    if (hw.prepare_command_mode_switch({ml}, keys) != Result::ERROR)
+      return 26;
+    const std::vector<std::string> calibration{
+        keys[1], keys[2], "hip_motor/calibration_midpoint",
+        "hip_motor/calibration_half_travel", "torso_motor/calibration_midpoint",
+        "torso_motor/calibration_half_travel"};
+    if (hw.perform_command_mode_switch(calibration, keys) != Result::OK)
+      return 26;
+    for (unsigned i : {1U, 2U}) {
+      if (!commands[3 * i].set_value(0.) ||
+          !commands[3 * i + 1].set_value(.05) ||
+          !commands[3 * i + 2].set_value(.06))
+        return 26;
+    }
+    hw.read(rclcpp::Time(0), period);
+    if (hw.prepare_command_mode_switch({ml}, {}) != Result::ERROR ||
+        hw.perform_command_mode_switch({ml}, calibration) != Result::OK ||
+        !commands[3 * enabled].set_value(.02))
+      return 26;
+    hw.write(rclcpp::Time(0), period);
+    const auto target = [&](unsigned i) {
+      return EC_READ_S32(domain.bytes.data() + slaves[i].offsets.at(0x60ff));
+    };
+    if (target(1) <= 0 || target(1) != target(2))
+      return 27;
+    EC_WRITE_S32(domain.bytes.data() + slaves[1].offsets.at(0x6064), 54);
+    hw.read(rclcpp::Time(0), period);
+    hw.write(rclcpp::Time(0), period);
+    if (target(1) || target(2))
+      return 27;
+  }
   complete = false;
   hw.read(rclcpp::Time(0), period);
   hw.write(rclcpp::Time(0), period);
@@ -274,13 +324,56 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
 
 int main(int argc, char **argv) {
   rclcpp::init(argc, argv);
-  for (unsigned n : {1U, 4U})
+  for (unsigned n : {1U, 3U, 4U})
     for (bool inhibited : {true, false})
       for (bool calibrated : {true, false}) {
+        if (n == 3 && calibrated)
+          continue;
         const int result = exercise(n, inhibited, calibrated);
         if (result)
           return result;
       }
+  riser_hardware::G5Axis torso, hip;
+  riser_hardware::LateralPair ml;
+  ml.axes = {&torso, &hip};
+  ml.lower = -.18;
+  ml.upper = .18;
+  ml.rate = .05;
+  ml.max_separation = .01;
+  if (ml.mapping.configure("1.65 .56 .50 .28 .16 .14 .54", {ml.lower, ml.upper}) !=
+      riser_kinematics::Error::None)
+    return 23;
+  for (auto *axis : ml.axes) {
+    axis->ready_ = 2.;
+    axis->position_ = .07;
+    axis->velocity_ = 0.;
+    axis->reverse_limit_ = axis->forward_limit_ = 0.;
+  }
+  ml.read();
+  if (ml.valid)
+    return 24;
+  for (auto *axis : ml.axes) {
+    axis->calibration_midpoint = .05;
+    axis->calibration_half_travel = .08;
+  }
+  ml.command = .02;
+  ml.read();
+  ml.stage(.1);
+  if (!ml.valid || ml.position <= 0. || torso.command_ <= 0. ||
+      torso.command_ != hip.command_)
+    return 24;
+  hip.forward_limit_ = 1.;
+  ml.read();
+  ml.stage(.1);
+  if (!ml.forward || torso.command_ || hip.command_)
+    return 25;
+  hip.forward_limit_ = 0.;
+  hip.position_ += .011;
+  ml.read();
+  ml.stage(.1);
+  if (ml.valid || torso.command_ || hip.command_)
+    return 25;
+
   riser_hardware::Elm3604 elm;
   elm.domain = &domain;
   elm.slave = &slaves[0];

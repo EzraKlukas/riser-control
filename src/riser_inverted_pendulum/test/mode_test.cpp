@@ -10,17 +10,28 @@ int main(int argc, char **argv) {
   controller_interface::ControllerInterfaceParams params;
   params.controller_name = "balance_mode_test";
   params.controller_manager_update_rate = 1000;
+  params.node_options = controller.define_custom_node_options();
+  params.node_options.parameter_overrides({
+      rclcpp::Parameter("hard_lower_angle_rad", -.20),
+      rclcpp::Parameter("hard_upper_angle_rad", .21),
+  });
   params.robot_description = R"(<robot name="balance_test">
     <link name="base"/><link name="board"/>
     <joint name="foot_plate_pitch" type="continuous"><parent link="base"/><child link="board"/></joint>
+    <link name="lateral"/>
+    <joint name="ml_angle" type="continuous"><parent link="base"/><child link="lateral"/></joint>
     <ros2_control name="balance" type="system"><hardware><plugin>mock_components/GenericSystem</plugin></hardware>
     <joint name="foot_plate_pitch"><param name="velocity_limit">0.1</param><state_interface name="valid"/><state_interface name="reverse_limit"/><state_interface name="forward_limit"/>
     <command_interface name="velocity"/><state_interface name="position"/><state_interface name="velocity"/>
+    </joint>
+    <joint name="ml_angle"><param name="velocity_limit">0.05</param>
+    <command_interface name="velocity"/><state_interface name="position"/><state_interface name="velocity"/>
+    <state_interface name="valid"/><state_interface name="reverse_limit"/><state_interface name="forward_limit"/>
     </joint></ros2_control></robot>)";
   if (controller.init(params) != Result::OK)
     return 1;
   const rclcpp_lifecycle::State lifecycle;
-  for (const auto *mode : {"ml", "backboard", "footplate"}) {
+  for (const auto *mode : {"backboard", "footplate"}) {
     controller.get_node()->set_parameter(rclcpp::Parameter("mode", mode));
     const auto expected =
         std::string(mode) == "footplate" ? Callback::SUCCESS : Callback::ERROR;
@@ -38,7 +49,7 @@ int main(int argc, char **argv) {
   std::vector<hardware_interface::LoanedCommandInterface> commands;
   commands.emplace_back(command, nullptr);
   // A positive physical ankle torque projects to negative toes-up torque.
-  // At zero mechanism angle it must produce a positive mechanism rate.
+  // At zero mechanism angle it produces a negative mechanism rate.
   std::array<double, 9> values{0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 1.0, 0.0};
   const std::array<std::string, 9> names{
       "foot_plate_pitch/position", "foot_plate_pitch/velocity",
@@ -57,28 +68,86 @@ int main(int argc, char **argv) {
   if (controller.on_activate(lifecycle) != Callback::FAILURE)
     return 4;
   values[2] = 1;
-  if (controller.on_activate(lifecycle) != Callback::FAILURE || rate != 0.)
-    return 4;
   const auto set_mass = [&](double mass) {
     return controller.get_node()->set_parameter(rclcpp::Parameter("mass", mass)).successful;
   };
   if (set_mass(-1.) || !set_mass(70.))
     return 4;
+  const auto node = controller.get_node();
+  auto client_node = std::make_shared<rclcpp::Node>("return_test_client");
+  auto start = client_node->create_client<std_srvs::srv::Trigger>(
+      "/balance_mode_test/activate_pendulum");
+  auto recenter = client_node->create_client<std_srvs::srv::Trigger>(
+      "/balance_mode_test/return_to_vertical");
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(client_node);
+  executor.add_node(node->get_node_base_interface());
+  const auto trigger = [&](const auto &client) {
+    if (!client->wait_for_service(std::chrono::seconds(2)))
+      return false;
+    auto request = client->async_send_request(
+        std::make_shared<std_srvs::srv::Trigger::Request>());
+    return executor.spin_until_future_complete(request, std::chrono::seconds(2)) ==
+               rclcpp::FutureReturnCode::SUCCESS && request.get()->success;
+  };
+  const auto tick = [&] {
+    return controller.update(rclcpp::Time(1001000000),
+                             rclcpp::Duration::from_seconds(.001));
+  };
   if (controller.on_activate(lifecycle) != Callback::SUCCESS ||
-      controller.update(rclcpp::Time(1000000000),
-                        rclcpp::Duration::from_seconds(.001)) != Result::OK ||
-      !std::isfinite(rate) || rate <= 0)
+      tick() != Result::OK || rate != 0. || !trigger(start) ||
+      tick() != Result::OK || !std::isfinite(rate) || rate >= 0.)
     return 4;
-  if (set_mass(75.) ||
+  if (!set_mass(75.) || set_mass(0.) ||
       controller.get_node()->set_parameter(rclcpp::Parameter("mode", "ml")).successful)
     return 5;
-  if (controller.on_deactivate(lifecycle) != Callback::SUCCESS || !set_mass(0.))
+
+  values[0] = 0.03;
+  values[5] = 0.;
+  const double previous_rate = rate;
+  if (tick() != Result::OK || rate <= previous_rate)
     return 6;
-  values[8] = 70.;
-  if (controller.on_activate(lifecycle) != Callback::SUCCESS)
-    return 6;
-  controller.on_deactivate(lifecycle);
+
+  if (node->set_parameters_atomically({rclcpp::Parameter("gravity", 0.),
+                                      rclcpp::Parameter("height", -1.)}).successful ||
+      node->get_parameter("gravity").as_double() != 9.81)
+    return 7;
+  values[1] = 0.01;
+  const double inertia = 0.35 * 75. * 1.8 * 1.8;
+  const double expected_rate = rate - 2. * values[1] * .001 / inertia;
+  if (!node->set_parameters_atomically({rclcpp::Parameter("gravity", 0.),
+                                       rclcpp::Parameter("height", 1.8),
+                                       rclcpp::Parameter("viscosity", 2.)}).successful ||
+      tick() != Result::OK || std::abs(rate - expected_rate) > 1e-12)
+    return 8;
+
+  if (!node->set_parameter(rclcpp::Parameter("max_rate_rad_s", 1e-6)).successful ||
+      tick() != Result::OK || std::abs(rate) != 1e-6)
+    return 9;
+  if (node->get_parameter("hard_lower_angle_rad").as_double() != -.20 ||
+      node->get_parameter("hard_upper_angle_rad").as_double() != .21 ||
+      node->set_parameter(rclcpp::Parameter("hard_lower_angle_rad", -.17)).successful ||
+      node->set_parameter(rclcpp::Parameter("hard_upper_angle_rad", .17)).successful ||
+      node->set_parameter(rclcpp::Parameter("upper_pendulum_angle_rad", .22)).successful)
+    return 10;
+  values[1] = 0.;
+  if (!trigger(recenter) || tick() != Result::OK || rate >= 0. || trigger(start))
+    return 10;
+  values[0] = 0.;
+  if (tick() != Result::OK || rate != 0. || !trigger(start))
+    return 10;
+  values[5] = 2.;
+  if (tick() != Result::OK || rate >= 0.)
+    return 10;
+  if (controller.on_deactivate(lifecycle) != Callback::SUCCESS)
+    return 10;
   controller.release_interfaces();
+  if (controller.on_cleanup(lifecycle) != Callback::SUCCESS ||
+      !node->set_parameter(rclcpp::Parameter("mode", "ml")).successful ||
+      controller.on_configure(lifecycle) != Callback::SUCCESS ||
+      controller.command_interface_configuration().names !=
+          std::vector<std::string>{"ml_angle/velocity"})
+    return 11;
   rclcpp::shutdown();
   return 0;
 }

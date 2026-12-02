@@ -28,8 +28,8 @@ def setup(context):
     calibrate = LaunchConfiguration("calibrate").perform(context) == "true"
     if backend == "ethercat":
         launch = (
-            Path(get_package_share_directory("riser_motion"))
-            / "launch/bottom_motor.launch.py"
+            Path(get_package_share_directory("riser_bringup"))
+            / "launch/ethercat.launch.py"
         )
         return [
             IncludeLaunchDescription(
@@ -37,6 +37,8 @@ def setup(context):
                 launch_arguments={
                     "drive_backend": "real",
                     "enabled_axes": selection,
+                    "coordinates_file": LaunchConfiguration("coordinates_file"),
+                    "pendulum_mode": LaunchConfiguration("pendulum_mode"),
                     "controllers_file": LaunchConfiguration("g5_controllers_file"),
                     **({"load_motion_inactive": "true"} if calibrate else {}),
                 }.items(),
@@ -95,8 +97,13 @@ def setup(context):
                 pendulum["inverted_pendulum"]["ros__parameters"]
             )
         balance = config.setdefault("inverted_pendulum", {}).setdefault("ros__parameters", {})
+        if LaunchConfiguration("pendulum_mode").perform(context):
+            balance["mode"] = LaunchConfiguration("pendulum_mode").perform(context)
+        if balance.get("mode") == "ml":
+            coordinates = Path(LaunchConfiguration("coordinates_file").perform(context))
+            balance["height"] = yaml.safe_load(coordinates.read_text())["ml"]["anthropometry"]["participant_height_m"]
         balance["read_time_interface"] = "RiserSystem/read_time"
-        balance_axis = {"footplate": "foot_plate_pitch", "backboard": "backboard_pitch"}.get(
+        balance_axis = {"footplate": "foot_plate_pitch", "backboard": "backboard_pitch", "ml": "ml_angle"}.get(
             balance.get("mode", "footplate")
         )
         inactive = ["calibration_controller"]
@@ -335,6 +342,8 @@ def generate_launch_description():
                 "enabled_axes", default_value="",
                 description="Comma-separated motor names. Gazebo defaults to all four.",
             ),
+            DeclareLaunchArgument("pendulum_mode", default_value="",
+                                  choices=["", "footplate", "backboard", "ml"]),
             DeclareLaunchArgument("motion", default_value="true", choices=["true", "false"]),
             DeclareLaunchArgument(
                 "human", default_value="false", choices=["true", "false"]

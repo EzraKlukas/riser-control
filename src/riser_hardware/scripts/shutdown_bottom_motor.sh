@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Bottom-axis setup: master 0, G5 at ring position 0 and ROS BottomMotor.
+# Bottom-axis setup: master 0, G5 at ring position 0 and ROS RiserSystem.
 # Run in the same sourced ROS environment/domain as the live controller manager.
 ec=${ETHERCAT_CLI:-/opt/etherlab/bin/ethercat}
 if (( $# > 1 )) || [[ ${1:-} != "" && ${1:-} != --stop-profile ]]; then
@@ -25,7 +25,7 @@ if [[ ${1:-} == --stop-profile ]]; then
 fi
 interfaces=$(ros_control list_hardware_interfaces)
 if ! grep -Eq 'bottom_motor/velocity.*\[unclaimed\]' <<<"$interfaces" ||
-   grep -Eq '_motor/velocity.*\[claimed\]' <<<"$interfaces"; then
+   grep -Eq '\[claimed\]' <<<"$interfaces"; then
   echo "Release all motor velocity interfaces before requesting PREOP." >&2
   exit 1
 fi
@@ -48,8 +48,8 @@ if (( consecutive < 4 )); then
   exit 1
 fi
 
-ros_control set_hardware_component_state BottomMotor inactive
-ros_control set_hardware_component_state BottomMotor unconfigured
+ros_control set_hardware_component_state RiserSystem inactive
+ros_control set_hardware_component_state RiserSystem unconfigured
 master=$("$ec" -m 0 master)
 grep -q 'Active: no' <<<"$master"
 "${g5[@]}" slaves

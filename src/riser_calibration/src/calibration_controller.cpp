@@ -84,6 +84,7 @@ Callback CalibrationController::on_configure(const rclcpp_lifecycle::State &) {
         interfaces.begin(), interfaces.end(),
         [name](const auto &iface) { return iface.name == name; });
   };
+  const double max_travel = get_node()->get_parameter("max_travel_m").as_double();
   double speed_cap = get_node()->get_parameter("max_velocity_m_s").as_double();
   for (std::size_t i = 0; i < joint_names_.size(); ++i) {
     for (const auto &component : hardware) {
@@ -106,13 +107,22 @@ Callback CalibrationController::on_configure(const rclcpp_lifecycle::State &) {
             return Callback::ERROR;
           }
           try {
-            const double master_speed = std::stod(axis.parameters.at("velocity_limit"));
+            const double master_speed =
+                std::stod(axis.parameters.at("velocity_limit"));
             if (!std::isfinite(master_speed) || master_speed <= 0)
-              throw std::invalid_argument("velocity_limit must be positive and finite");
+              throw std::invalid_argument(
+                  "velocity_limit must be positive and finite");
             speed_cap = std::min(speed_cap, master_speed);
+            const auto travel = axis.parameters.find("calibration_max_travel_m");
+            const double budget = travel == axis.parameters.end()
+                                      ? max_travel : std::stod(travel->second);
+            if (!std::isfinite(budget) || budget <= 0.)
+              throw std::invalid_argument("Calibration travel must be positive and finite");
+            actuators_[i].max_travel_m = budget;
           } catch (const std::exception &error) {
-            RCLCPP_ERROR(get_node()->get_logger(), "Invalid velocity_limit for %s: %s",
-                         axis.name.c_str(), error.what());
+            RCLCPP_ERROR(get_node()->get_logger(),
+                         "Invalid calibration limits for %s: %s", axis.name.c_str(),
+                         error.what());
             return Callback::ERROR;
           }
           enabled_.push_back(i);
@@ -127,10 +137,8 @@ Callback CalibrationController::on_configure(const rclcpp_lifecycle::State &) {
     return Callback::ERROR;
   }
   speed_m_s_ = get_node()->get_parameter("speed_m_s").as_double();
-  max_travel_m_ = get_node()->get_parameter("max_travel_m").as_double();
   if (!std::isfinite(speed_cap) || !std::isfinite(speed_m_s_) ||
-      !std::isfinite(max_travel_m_) || speed_m_s_ <= 0 ||
-      speed_m_s_ > speed_cap || max_travel_m_ <= 0) {
+      speed_m_s_ <= 0 || speed_m_s_ > speed_cap) {
     RCLCPP_ERROR(get_node()->get_logger(),
                  "Invalid calibration speed or commissioning limits");
     return Callback::ERROR;
@@ -166,6 +174,7 @@ Callback CalibrationController::on_activate(const rclcpp_lifecycle::State &) {
     a.target_velocity = 0.0; // zero velocity to start.
     a.initial_position = read_state(*a.position);
     a.state = FINDING_NEG_LIMIT;
+    a.direction = -1.;
   }
   for (const auto i : enabled_)
     if (!actuators_[i].command->set_value(0.) ||
@@ -194,6 +203,20 @@ Callback CalibrationController::on_deactivate(const rclcpp_lifecycle::State &) {
       return Callback::ERROR;
     }
   return Callback::SUCCESS;
+}
+
+void CalibrationController::smooth_velocity(Actuator &axis,
+                                            double remaining_m) const {
+  const auto ramp = [](double progress) {
+    const double u = std::clamp(progress, 0., 1.);
+    return std::min(u * u * u * (10. + u * (-15. + 6. * u)), 1.);
+  };
+  constexpr double creep_fraction = .25;
+  // Start slowing one ramp-time of full-speed travel before the estimate.
+  const double approach = ramp(remaining_m / (speed_m_s_ * kVelocityRampTimeS));
+  axis.target_velocity = axis.direction * speed_m_s_ *
+                         ramp(phase_seconds_ / kVelocityRampTimeS) *
+                         (creep_fraction + (1. - creep_fraction) * approach);
 }
 
 Result CalibrationController::update(const rclcpp::Time &,
@@ -244,51 +267,60 @@ Result CalibrationController::update(const rclcpp::Time &,
         "phase exceeded 180 seconds without reaching its target_velocity");
   const auto index = enabled_[current_actuator_];
   auto &a = actuators_[index];
+  const double span_m = interswitch_distance_approx_[index];
   switch (a.state) {
   case FINDING_NEG_LIMIT:
     if (read_state(*a.lower_switch)) {
       a.lower_position = read_state(*a.position);
-      a.state = FINDING_POS_LIMIT;
+      a.state = PAUSE_AT_LIMIT;
       phase_seconds_ = 0;
       RCLCPP_INFO(get_node()->get_logger(), "%s: lower limit %.6f m",
                   joint_names_[index].c_str(), a.lower_position);
       a.target_velocity = 0.; // should I stay at zero velocity for a bit?
     } else {
-      if (std::abs(read_state(*a.position) - a.initial_position) >
-          max_travel_m_)
+      const double from_start_m = read_state(*a.position) - a.initial_position;
+      if (std::abs(from_start_m) > a.max_travel_m)
         return fail("reverse switch not found within travel budget");
-      a.target_velocity = -speed_m_s_;
+      smooth_velocity(a, from_start_m + span_m / 2.);
+    }
+    break;
+  case PAUSE_AT_LIMIT:
+    a.target_velocity = 0.;
+    if (phase_seconds_ >= kTimeAtLimitS) {
+      phase_seconds_ = 0.;
+      a.direction *= -1.;
+      a.state = (a.direction > 0) ? FINDING_POS_LIMIT : GOING_HOME;
     }
     break;
   case FINDING_POS_LIMIT:
     if (read_state(*a.upper_switch)) {
       a.upper_position = read_state(*a.position);
       if (a.upper_position <= a.lower_position ||
-          a.upper_position - a.lower_position > max_travel_m_)
+          a.upper_position - a.lower_position > a.max_travel_m)
         return fail("invalid inter-switch distance");
       // initially: home is halfway between limits.
       a.home = (a.lower_position + a.upper_position) / 2;
       if (!(a.lower_position < a.home && a.home < a.upper_position))
         return fail("home is outside the measured switch interval");
-      a.state = GOING_HOME;
+      a.state = PAUSE_AT_LIMIT;
       phase_seconds_ = 0;
       RCLCPP_INFO(get_node()->get_logger(),
                   "%s: upper limit %.6f m; home %.6f m",
                   joint_names_[index].c_str(), a.upper_position, a.home);
       a.target_velocity = 0.; // hold, don't keep driving into the limit.
     } else {
-      if (read_state(*a.position) - a.lower_position > max_travel_m_) {
-        a.target_velocity = 0.;
+      const double from_lower_m = read_state(*a.position) - a.lower_position;
+      if (from_lower_m > a.max_travel_m)
         return fail("inter-switch distance greater than stored parameter");
-      } else
-        a.target_velocity = speed_m_s_;
+      smooth_velocity(a, span_m - from_lower_m);
     }
     break;
   case GOING_HOME:
     if (read_state(*a.position) > a.home) {
       const double remaining = read_state(*a.position) - a.home;
-      a.target_velocity =
-          -std::min(speed_m_s_, std::max(speed_m_s_ * 0.1, remaining * 5));
+      smooth_velocity(a, remaining);
+      a.target_velocity = -std::min(-a.target_velocity,
+                                    std::max(speed_m_s_ * 0.1, remaining * 5));
     } else {
       a.target_velocity = 0.;
       a.state = SETTLING_AT_HOME;

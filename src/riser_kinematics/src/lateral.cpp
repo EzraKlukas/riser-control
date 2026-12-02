@@ -1,68 +1,64 @@
 #include "riser_kinematics/lateral.hpp"
+#include <algorithm>
 #include <cmath>
+#include <sstream>
 
 namespace riser_kinematics {
-Error LateralCoupling::configure(std::array<double, 2> heights,
-                                 Domain domain) noexcept {
-  configured_ = false;
-  constexpr double half_pi = 1.57079632679489661923;
-  if (!std::isfinite(heights[0]) || !std::isfinite(heights[1]) ||
-      heights[0] <= 0 || heights[1] <= 0 || !std::isfinite(domain.lower) ||
-      !std::isfinite(domain.upper) || domain.lower >= domain.upper ||
-      domain.lower <= -half_pi || domain.upper >= half_pi)
+Error LateralCoupling::configure(double gain, Domain domain) noexcept {
+  gain_ = 0.;
+  if (!std::isfinite(gain) || gain <= 0. || !std::isfinite(domain.lower) ||
+      !std::isfinite(domain.upper) || domain.lower >= 0. || domain.upper <= 0.)
     return Error::InvalidConfiguration;
-  const double squared = heights[0] * heights[0] + heights[1] * heights[1];
-  if (!std::isfinite(squared) || squared == 0)
-    return Error::InvalidConfiguration;
-  heights_ = heights;
+  gain_ = gain;
   domain_ = domain;
-  squared_height_ = squared;
-  configured_ = true;
   return Error::None;
 }
+
+Error LateralCoupling::configure(const std::string &anthropometry, Domain domain) {
+  gain_ = 0.;
+  std::istringstream input(anthropometry);
+  double height, com, leg, leg_com, leg_mass, pelvis_mass, torso_mass;
+  if (!(input >> height >> com >> leg >> leg_com >> leg_mass >> pelvis_mass >> torso_mass) ||
+      !(input >> std::ws).eof() || height <= 0. || com <= 0. || com > 1. ||
+      leg <= 0. || leg > 1. || leg_com <= 0. || leg_com > leg ||
+      leg_mass <= 0. || pelvis_mass <= 0. || torso_mass <= 0. ||
+      std::abs(2. * leg_mass + pelvis_mass + torso_mass - 1.) > 1e-6)
+    return Error::InvalidConfiguration;
+  // Qiao (B1), (B7), (B8) with ankle spacing equal to hip spacing:
+  // pelvis angle is zero, both displacements equal leg_length * sin(leg_angle).
+  // Total mass cancels when the segment masses are given as fractions.
+  const double com_slope = com / (2. * leg_mass * leg_com +
+                                  (pelvis_mass + torso_mass) * leg);
+  if (!std::isfinite(com_slope) ||
+      std::max(std::abs(domain.lower), std::abs(domain.upper)) * com_slope > 1.)
+    return Error::InvalidConfiguration;
+  return configure(height * leg * com_slope, domain);
+}
+
 Error LateralCoupling::forward(double angle, double rate,
                                SlideState &slides) const noexcept {
-  if (!configured_)
+  if (gain_ == 0.)
     return Error::NotConfigured;
   if (!std::isfinite(angle) || !std::isfinite(rate))
     return Error::NonfiniteInput;
   if (angle < domain_.lower || angle > domain_.upper)
     return Error::OutsideDomain;
-  const double tangent = std::tan(angle);
-  SlideState result;
-  for (std::size_t i = 0; i < 2; ++i) {
-    result.position[i] = heights_[i] * tangent;
-    result.velocity[i] = heights_[i] * (1 + tangent * tangent) * rate;
-    if (!std::isfinite(result.position[i]) ||
-        !std::isfinite(result.velocity[i]))
-      return Error::NonfiniteInput;
-  }
-  slides = result;
+  const double position = gain_ * angle, velocity = gain_ * rate;
+  if (!std::isfinite(position) || !std::isfinite(velocity))
+    return Error::NonfiniteInput;
+  slides = {{position, position}, {velocity, velocity}};
   return Error::None;
 }
-Error LateralCoupling::inverse(const SlideState &slides,
-                               MlState &ml) const noexcept {
-  if (!configured_)
+
+Error LateralCoupling::inverse(const SlideState &slides, MlState &ml) const noexcept {
+  if (gain_ == 0.)
     return Error::NotConfigured;
-  for (std::size_t i = 0; i < 2; ++i)
-    if (!std::isfinite(slides.position[i]) ||
-        !std::isfinite(slides.velocity[i]))
-      return Error::NonfiniteInput;
-  const double ht = heights_[0], hh = heights_[1];
-  MlState result;
-  result.tangent =
-      (ht * slides.position[0] + hh * slides.position[1]) / squared_height_;
-  result.position = std::atan(result.tangent);
-  result.velocity = (ht * slides.velocity[0] + hh * slides.velocity[1]) /
-                    (squared_height_ * (1 + result.tangent * result.tangent));
-  const double length = std::sqrt(squared_height_);
-  result.position_residual =
-      (hh * slides.position[0] - ht * slides.position[1]) / length;
-  result.velocity_residual =
-      (hh * slides.velocity[0] - ht * slides.velocity[1]) / length;
-  if (!std::isfinite(result.tangent) || !std::isfinite(result.velocity) ||
-      !std::isfinite(result.position_residual) ||
-      !std::isfinite(result.velocity_residual))
+  const MlState result{
+      (slides.position[0] * .5 + slides.position[1] * .5) / gain_,
+      (slides.velocity[0] * .5 + slides.velocity[1] * .5) / gain_,
+      slides.position[0] - slides.position[1]};
+  if (!std::isfinite(result.position) || !std::isfinite(result.velocity) ||
+      !std::isfinite(result.separation_m))
     return Error::NonfiniteInput;
   ml = result;
   return Error::None;

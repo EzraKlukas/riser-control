@@ -5,6 +5,7 @@
 #include <atomic>
 #include <controller_interface/controller_interface.hpp>
 #include <hardware_interface/loaned_state_interface.hpp>
+#include <std_srvs/srv/trigger.hpp>
 #include <string>
 
 namespace riser_inverted_pendulum_controller {
@@ -12,7 +13,6 @@ namespace riser_inverted_pendulum_controller {
 inline constexpr std::size_t kNumWrenchInterfaces = 4;
 inline constexpr const char *kCommandInterface = "velocity";
 inline constexpr std::array<const char *, kNumWrenchInterfaces>
-
     WrenchInterfaceNames{"torque.x", "sample_time", "valid", "subject_mass_kg"};
 inline constexpr std::array<const char *, 5> JointInterfaceNames{
     "position", "velocity", "valid", "reverse_limit", "forward_limit"};
@@ -66,10 +66,28 @@ private:
   double torque_out_{0.0};
 
   void reset();
+  void apply_pending_configuration();
 
   logic::InvertedPendulumLogic logic_;
-  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr
-      parameter_guard_;
+  double model_rate_ = 0.;
+  logic::Configuration candidate_;
+  bool publish_candidate_ = false;
+
+  // The callback owns the write slot, update owns the read slot, and they
+  // exchange ownership through the middle slot. The high bit marks new data.
+  static constexpr unsigned Pending = 4;
+  static_assert(std::atomic<unsigned>::is_always_lock_free);
+  std::array<logic::Configuration, 3> configurations_;
+  std::atomic<unsigned> middle_slot_{1};
+  unsigned write_slot_ = 2;
+  unsigned read_slot_ = 0;
   std::atomic<bool> active_{false};
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr
+      validate_parameters_;
+  rclcpp::node_interfaces::PostSetParametersCallbackHandle::SharedPtr
+      publish_parameters_;
+
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr return_to_vertical_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr activate_pendulum_;
 };
 } // namespace riser_inverted_pendulum_controller

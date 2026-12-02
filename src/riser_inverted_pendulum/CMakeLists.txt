@@ -6,6 +6,7 @@ find_package(pluginlib REQUIRED)
 find_package(hardware_interface REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
+find_package(std_srvs REQUIRED)
 
 add_library(inverted_pendulum_controller SHARED src/inverted_pendulum_controller.cpp)
 target_include_directories(inverted_pendulum_controller PUBLIC
@@ -14,7 +15,7 @@ target_include_directories(inverted_pendulum_controller PUBLIC
 set_target_properties(inverted_pendulum_controller PROPERTIES
   CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
 ament_target_dependencies(inverted_pendulum_controller
-  controller_interface hardware_interface pluginlib rclcpp rclcpp_lifecycle)
+  controller_interface hardware_interface pluginlib rclcpp rclcpp_lifecycle std_srvs)
 pluginlib_export_plugin_description_file(controller_interface plugins.xml)
 install(TARGETS inverted_pendulum_controller LIBRARY DESTINATION lib)
 install(DIRECTORY include/ DESTINATION include)

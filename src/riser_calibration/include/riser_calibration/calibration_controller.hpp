@@ -9,9 +9,13 @@
 namespace riser_calibration_controller {
 
 constexpr std::size_t kNumActuators = 4;
+constexpr double kVelocityRampTimeS = 1.;
+constexpr double kTimeAtLimitS = .25;
+
 enum CalibrationState {
   FINDING_NEG_LIMIT,
   FINDING_POS_LIMIT,
+  PAUSE_AT_LIMIT,
   GOING_HOME,
   SETTLING_AT_HOME,
   HOME
@@ -36,6 +40,8 @@ public:
 private:
   const std::array<std::string, kNumActuators> joint_names_{
       "top_motor", "torso_motor", "hip_motor", "bottom_motor"};
+  const std::array<double, kNumActuators> interswitch_distance_approx_{
+      0.2, 0.2, 0.2, 0.18};
   struct Actuator {
     hardware_interface::LoanedStateInterface *velocity = nullptr;
     hardware_interface::LoanedStateInterface *position = nullptr;
@@ -49,7 +55,11 @@ private:
     CalibrationState state = FINDING_NEG_LIMIT;
     double target_velocity = 0, lower_position = 0, upper_position = 0,
            initial_position = 0, home = 0;
+    double direction = -1.;
+    double max_travel_m = 0.;
   };
+  void smooth_velocity(Actuator &axis, double remaining_m) const;
+
   std::array<Actuator, kNumActuators> actuators_{};
   std::vector<std::size_t> enabled_;
   struct ResultParameters {
@@ -60,7 +70,7 @@ private:
   rclcpp::TimerBase::SharedPtr results_timer_;
   void publish_results();
   std::size_t current_actuator_ = 0;
-  double speed_m_s_ = 0, max_travel_m_ = 0;
+  double speed_m_s_ = 0;
   double phase_seconds_ = 0;
   double settled_seconds_ = 0;
   bool started_ = false;

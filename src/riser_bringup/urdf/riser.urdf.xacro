@@ -356,7 +356,7 @@
     <parent link="base_link" />
     <child link="ml_coordinate" />
     <origin xyz="0 0 0" rpy="0 0 0" />
-    <axis xyz="1 0 0" />
+    <axis xyz="-1 0 0" />
     <limit lower="${-c['ml']['limit_rad']}" upper="${c['ml']['limit_rad']}" effort="500" velocity="${model_ml_velocity}" />
     <dynamics damping="0.1" friction="0" />
   </joint>

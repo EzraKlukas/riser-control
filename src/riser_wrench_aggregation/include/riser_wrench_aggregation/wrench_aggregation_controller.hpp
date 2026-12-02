@@ -65,6 +65,7 @@ private:
   std::array<double, 8> output_values_{};
   logic::WrenchAggregationLogic logic_;
   std::string read_time_interface_name_;
+  bool fixed_flat_footplate_ = false;
   hardware_interface::LoanedStateInterface *read_time_interface_ = nullptr;
   hardware_interface::LoanedStateInterface *foot_pitch_interface_ = nullptr;
   std::atomic<bool> active_{false};

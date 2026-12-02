@@ -102,3 +102,5 @@ inverted_pendulum:
     max_rate_rad_s: 0.0  # Use the selected joint's angular rate limit.
     lower_pendulum_angle_rad: -0.06
     upper_pendulum_angle_rad: 0.06
+    hard_lower_angle_rad: -0.18
+    hard_upper_angle_rad: 0.18

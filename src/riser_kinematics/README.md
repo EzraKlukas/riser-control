@@ -123,34 +123,30 @@ monotonic or nonsingular throughout merely because its endpoints are valid.
 
 ## ML coordination
 
-`LateralCoupling` in `lateral.hpp` maps one ML angle/rate to the two physical
-slide coordinates, separately from the actuator-stroke mapping above:
+`LateralCoupling` implements Qiao et al. (2023), (B7)–(B8) for equal
+ankle and hip spacing. Pelvis tilt is zero and positive ML moves both slides
+toward the left force plate. With `L` the standing CoM height, `l_l` leg
+length, `l_cl` leg CoM distance from the ankle, and `f_i` mass fractions:
 
-```
-y_i = h_i*tan(theta)
-ydot_i = h_i*(1+tan(theta)^2)*theta_dot
-```
-
-Configure positive torso/hip heights and an angular command domain strictly
-inside `(-pi/2,pi/2)`. Heights remain supplied from existing backend configuration
-(`control_coordinates.json` in bringup); this library embeds no second height
-configuration. Gazebo's read/write paths use this component.
-
-The inverse retains the existing least-squares estimate:
-
-```
-t = (h_t*y_t + h_h*y_h)/(h_t^2+h_h^2)
-theta = atan(t)
-theta_dot = (h_t*ydot_t + h_h*ydot_h)/((h_t^2+h_h^2)*(1+t^2))
+```text
+K = l_l * L / (2*f_leg*l_cl + (f_pelvis + f_torso)*l_l)
+y_torso = y_hip = K * theta
+v_torso = v_hip = K * theta_dot
+theta = (y_torso + y_hip) / (2*K)
 ```
 
-It reports signed orthogonal residuals
-`(h_h*y_t-h_t*y_h)/sqrt(h_t^2+h_h^2)` and the corresponding velocity residual.
-A nonzero residual exposes incompatible slide states; the fit does not certify
-calibration or synchronization. As a measurement conversion, inverse reports
-observed angles even outside the command domain. Forward commands obey that
-domain. Compose these physical slide coordinates with `Mapping` to obtain the
-canonical, oppositely signed actuator strokes.
+Use signed measurements relative to each calibrated midpoint. The inverse
+reports the least-squares angle and the signed slide difference. Velocity
+uses the same inverse. A pair outside the separation limit has an invalid
+ML state, even though its diagnostic average can still be computed. The
+angle domain also keeps the argument of the B7 arcsine within ±1.
+
+Keep the length and mass factors in
+[control_coordinates.json](../riser_bringup/config/control_coordinates.json).
+Absolute participant mass cancels out of the mapping. The pendulum dynamics
+still use participant mass. Gazebo converts physical slides to its
+oppositely signed virtual actuator strokes. Positive real hip and torso
+encoder motion points left.
 
 ## Integration and verification
 

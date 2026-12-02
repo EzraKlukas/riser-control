@@ -81,8 +81,9 @@
           <param name="command_mode">${dict(position='position', velocity='velocity', angular_position='angular_position', angular_velocity='angular_velocity', actuator_position='actuator_position', actuator_velocity='actuator_velocity')[command_mode]}</param>
           <xacro:pitch_parameters prefix="top" />
           <xacro:pitch_parameters prefix="bottom" />
-          <param name="torso_height">${c['ml']['height_m']['torso']}</param>
-          <param name="hip_height">${c['ml']['height_m']['hip']}</param>
+          <xacro:property name="anthropometry" value="${c['ml']['anthropometry']}" />
+          <param name="ml_anthropometry">${' '.join(map(str, [anthropometry['participant_height_m'], anthropometry['com_height_per_height'], anthropometry['leg_length_per_height'], anthropometry['leg_com_from_ankle_per_height'], anthropometry['single_leg_mass_fraction'], anthropometry['pelvis_mass_fraction'], anthropometry['torso_mass_fraction']]))}</param>
+          <param name="ml_max_separation_m">${c['ml']['max_separation_m']}</param>
           <param name="servo_kp">${c['servo']['kp_N_m']}</param>
           <param name="servo_kd">${c['servo']['kd_N_s_m']}</param>
           <param name="servo_max_force">${c['servo']['max_force_N']}</param>

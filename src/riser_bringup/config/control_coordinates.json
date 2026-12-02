@@ -6,19 +6,21 @@
     "ml_angle"
   ],
   "ml": {
-    "model": "y_i = h_i * tan(theta_ml); displacements relative to centred operational neutral",
-    "height_m": {
-      "torso": 1.348575,
-      "hip": 0.6215
+    "model": "Qiao et al. 2023 (B7)-(B8), equal ankle and hip spacing",
+    "anthropometry": {
+      "participant_height_m": 1.65,
+      "com_height_per_height": 0.56,
+      "leg_length_per_height": 0.50,
+      "leg_com_from_ankle_per_height": 0.28,
+      "single_leg_mass_fraction": 0.16,
+      "pelvis_mass_fraction": 0.14,
+      "torso_mass_fraction": 0.54
     },
+    "anthropometry_note": "Provisional simulation factors. Use measured participant geometry and verified segment mass fractions before real ML commissioning.",
     "limit_rad": 0.24348197180382475,
     "velocity_rad_s": 0.013828819756226319,
-    "height_frame": "backboard local vertical from common foot/backboard pitch axis; fixed setup, independent of AP pitch",
-    "state_estimate": "atan((h_t*y_t+h_h*y_h)/(h_t^2+h_h^2))",
-    "effort": "tau_ml = sum(h_i sec(theta_ml)^2 F_i), N m",
-    "stance_width_model": false,
-    "velocity_note": "Baseline rate, scaled to the slide limits in Gazebo: h_max * sec(limit_rad)^2 * velocity_rad_s <= 0.02 m/s.",
-    "limit_note": "Derived from measured +/-0.335 m independent slide travel: min atan(slide_limit/h_i)."
+    "max_separation_m": 0.01,
+    "separation_note": "Simulation limit for calibrated, signed torso-minus-hip displacement during ML control."
   },
   "servo": {
     "kp_N_m": 400000.0,

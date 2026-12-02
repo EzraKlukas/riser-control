@@ -40,8 +40,14 @@ def test_actuator_bounds_and_angular_speed_envelope():
     assert math.isclose(ends[0], -gazebo["stroke_limit_m"], abs_tol=1e-12)
     assert math.isclose(ends[1], gazebo["stroke_limit_m"], abs_tol=1e-12)
     c = json.loads((ROOT / 'src/riser_bringup/config/control_coordinates.json').read_text())['ml']
-    for name, h in c['height_m'].items():
-        physical = k[name + '_lateral']
-        assert h*math.tan(c['limit_rad']) <= physical['upper']+1e-12
-        assert -h*math.tan(c['limit_rad']) >= physical['lower']-1e-12
-        assert h*(1+math.tan(c['limit_rad'])**2)*c['velocity_rad_s'] <= physical['velocity']+1e-12
+    a = c["anthropometry"]
+    leg = a["leg_length_per_height"]
+    gain = a["participant_height_m"] * leg * a["com_height_per_height"] / (
+        2 * a["single_leg_mass_fraction"] * a["leg_com_from_ankle_per_height"]
+        + (a["pelvis_mass_fraction"] + a["torso_mass_fraction"]) * leg
+    )
+    for name in ("torso", "hip"):
+        physical = k[name + "_lateral"]
+        assert gain * c["limit_rad"] <= physical["upper"] + 1e-12
+        assert -gain * c["limit_rad"] >= physical["lower"] - 1e-12
+        assert gain * c["velocity_rad_s"] <= physical["velocity"] + 1e-12

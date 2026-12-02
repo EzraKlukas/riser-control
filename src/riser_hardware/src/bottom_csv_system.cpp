@@ -1,6 +1,7 @@
 #include "elm3604.hpp"
 #include "footplate_pitch.hpp"
 #include "g5_axis.hpp"
+#include "lateral_pair.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -22,6 +23,21 @@ namespace {
 constexpr uint32_t kOmronVendor = 0x00000083;
 constexpr uint32_t kRotaryG5Product = 0x00000004; // R88D-KN04L-ECT
 constexpr char kFootplate[] = "foot_plate_pitch";
+constexpr char kMl[] = "ml_angle";
+constexpr unsigned MlCommand = 4;
+
+unsigned lateral_commands(const std::vector<std::string> &keys) {
+  unsigned modes = 0;
+  for (const auto &key : keys) {
+    if (key == "torso_motor/velocity")
+      modes |= 1;
+    else if (key == "hip_motor/velocity")
+      modes |= 2;
+    else if (key == "ml_angle/velocity")
+      modes |= MlCommand;
+  }
+  return modes;
+}
 enum BottomCommand : unsigned {
   Linear = 1,
   PitchPosition = 2,
@@ -55,6 +71,10 @@ class BottomCsvSystem final : public hardware_interface::SystemInterface {
   double read_time_s_ = NAN;
   rclcpp::Clock acquisition_clock_{RCL_SYSTEM_TIME};
   std::atomic<unsigned> bottom_claim_{0};
+  LateralPair ml_;
+  bool has_ml_ = false;
+  std::atomic<bool> ml_valid_{false};
+  std::atomic<unsigned> lateral_claim_{0};
   Elm3604 elm_;
   bool force_plates_ = false;
   int coupler_position_ = -1, terminal_position_ = -1;
@@ -161,6 +181,9 @@ class BottomCsvSystem final : public hardware_interface::SystemInterface {
     pitch_valid_ = false;
     read_time_s_ = NAN;
     bottom_claim_ = 0;
+    lateral_claim_ = 0;
+    ml_valid_ = false;
+    ml_.valid = 0.;
     for (auto &a : axes_) {
       a.discovered = 0;
       a.feedback_valid = 0;
@@ -174,6 +197,8 @@ class BottomCsvSystem final : public hardware_interface::SystemInterface {
     const int reference = ecrt_master_sync_reference_clock(master_);
     const int slaves = ecrt_master_sync_slave_clocks(master_);
     const unsigned mode = bottom_claim_;
+    if (!stopping && (lateral_claim_.load() & MlCommand))
+      ml_.stage(speed_limit_);
     for (auto &a : axes_) {
       if (reference || slaves)
         a.guard_.trip();
@@ -208,7 +233,7 @@ public:
     const auto &info = params.hardware_info;
     if (SystemInterface::on_init(params) !=
             hardware_interface::CallbackReturn::SUCCESS ||
-        info.joints.empty() || info.joints.size() > 5)
+        info.joints.empty() || info.joints.size() > 6)
       return hardware_interface::CallbackReturn::ERROR;
     excluded_discovered_.assign(info.sensors.size(), NAN);
     for (const auto &sensor : info.sensors) {
@@ -238,6 +263,13 @@ public:
             [](const auto &iface) { return iface.name == "velocity"; });
         continue;
       }
+      if (j.name == kMl) {
+        if (j.command_interfaces.size() != 1 ||
+            j.command_interfaces.front().name != "velocity")
+          return hardware_interface::CallbackReturn::ERROR;
+        has_ml_ = true;
+        continue;
+      }
       if (!supported.count(j.name))
         return hardware_interface::CallbackReturn::ERROR;
       auto &a = axes_.emplace_back();
@@ -259,6 +291,16 @@ public:
                          }))
           return hardware_interface::CallbackReturn::ERROR;
     }
+    if (has_ml_) {
+      for (auto &a : axes_) {
+        if (a.name == "torso_motor")
+          ml_.axes[0] = &a;
+        if (a.name == "hip_motor")
+          ml_.axes[1] = &a;
+      }
+      if (!ml_.axes[0] || !ml_.axes[1])
+        return hardware_interface::CallbackReturn::ERROR;
+    }
     if (axes_.empty() || (has_pitch_ && !joint_names.count("bottom_motor")))
       return hardware_interface::CallbackReturn::ERROR;
     return hardware_interface::CallbackReturn::SUCCESS;
@@ -268,6 +310,13 @@ public:
     std::vector<hardware_interface::StateInterface> result;
     for (auto &a : axes_)
       a.export_states(result);
+    if (has_ml_) {
+      result.emplace_back(kMl, "position", &ml_.position);
+      result.emplace_back(kMl, "velocity", &ml_.velocity);
+      result.emplace_back(kMl, "valid", &ml_.valid);
+      result.emplace_back(kMl, "reverse_limit", &ml_.reverse);
+      result.emplace_back(kMl, "forward_limit", &ml_.forward);
+    }
     if (has_pitch_) {
       result.emplace_back(kFootplate, "position", &pitch_.position);
       result.emplace_back(kFootplate, "velocity", &pitch_.velocity);
@@ -295,6 +344,8 @@ public:
       result.emplace_back(a.name, "calibration_half_travel",
                           &a.calibration_half_travel);
     }
+    if (has_ml_)
+      result.emplace_back(kMl, "velocity", &ml_.command);
     if (has_pitch_) {
       if (has_pitch_position_)
         result.emplace_back(kFootplate, "position", &pitch_.position_command);
@@ -333,6 +384,17 @@ public:
               number("footplate_rate_rad_s"), number("footplate_direction"),
               number("footplate_position_gain_s_inv")))
         throw std::invalid_argument("Invalid footplate calibration");
+      if (has_ml_) {
+        ml_.lower = number("ml_lower_rad");
+        ml_.upper = number("ml_upper_rad");
+        ml_.rate = number("ml_rate_rad_s");
+        ml_.max_separation = number("ml_max_separation_m");
+        if (ml_.mapping.configure(
+                info_.hardware_parameters.at("ml_anthropometry"),
+                {ml_.lower, ml_.upper}) != riser_kinematics::Error::None ||
+            !valid_scale(ml_.rate) || !valid_scale(ml_.max_separation))
+          throw std::invalid_argument("Invalid ML calibration settings");
+      }
       master_ = ecrt_request_master(integer("master_index"));
       if (!master_)
         throw std::runtime_error("request master failed");
@@ -387,9 +449,17 @@ public:
       a.ready_ = a.feedback_valid = 0;
       a.guard_.reset();
       a.stats_ = {};
+      if (has_ml_ && (&a == ml_.axes[0] || &a == ml_.axes[1])) {
+        a.calibrating = false;
+        a.calibration_midpoint = NAN;
+        a.calibration_half_travel = 0.;
+      }
       a.claimed_ = false;
     }
     bottom_claim_ = 0;
+    lateral_claim_ = 0;
+    ml_valid_ = false;
+    ml_.valid = 0.;
     active_ = true;
     last_ = std::chrono::steady_clock::now();
     return hardware_interface::CallbackReturn::SUCCESS;
@@ -403,6 +473,9 @@ public:
     pitch_valid_ = false;
     read_time_s_ = NAN;
     bottom_claim_ = 0;
+    lateral_claim_ = 0;
+    ml_valid_ = false;
+    ml_.valid = 0.;
     for (auto &a : axes_) {
       if (commissioning_disabled_ && active_)
         a.summary();
@@ -441,6 +514,14 @@ public:
         (incoming > Linear && (!has_pitch_velocity_ || !pitch_valid_.load())) ||
         (incoming == PitchPosition && !has_pitch_position_))
       return hardware_interface::return_type::ERROR;
+    const unsigned lateral_start = lateral_commands(start);
+    const unsigned lateral_next =
+        (lateral_claim_.load() & ~lateral_commands(stop)) | lateral_start;
+    if ((lateral_next & MlCommand) && (lateral_next & ~MlCommand))
+      return hardware_interface::return_type::ERROR;
+    if ((lateral_start & MlCommand) &&
+        (commissioning_disabled_ || !has_ml_ || !ml_valid_.load()))
+      return hardware_interface::return_type::ERROR;
     if (commissioning_disabled_ && incoming)
       return hardware_interface::return_type::ERROR;
     for (const auto &a : axes_)
@@ -462,6 +543,13 @@ public:
           return a.name == "bottom_motor" && !a.ready_;
         }))
       return hardware_interface::return_type::ERROR;
+    const unsigned lateral_start = lateral_commands(start);
+    const unsigned lateral_stop = lateral_commands(stop);
+    const unsigned lateral_next =
+        (lateral_claim_.load() & ~lateral_stop) | lateral_start;
+    if (has_ml_ && (lateral_stop & MlCommand))
+      for (auto *axis : ml_.axes)
+        axis->claimed_ = false;
     for (auto &a : axes_) {
       const auto &midpoint = a.midpoint_key;
       if (std::find(stop.begin(), stop.end(), midpoint) != stop.end())
@@ -470,6 +558,8 @@ public:
         a.calibrating = true;
         a.calibration_midpoint = NAN;
         a.calibration_half_travel = 0;
+        if (has_ml_ && (&a == ml_.axes[0] || &a == ml_.axes[1]))
+          ml_valid_ = false;
         if (a.name == "bottom_motor") {
           pitch_.read(false, 0, 0);
           pitch_valid_ = false;
@@ -498,6 +588,15 @@ public:
         a.command_ = NAN;
       }
     }
+    if (lateral_start & MlCommand) {
+      ml_.command = 0.;
+      for (auto *axis : ml_.axes) {
+        axis->claimed_ = true;
+        axis->limit_blocked = false;
+        axis->command_ = 0.;
+      }
+    }
+    lateral_claim_ = lateral_next;
     return result;
   }
   hardware_interface::return_type read(const rclcpp::Time &,
@@ -534,6 +633,14 @@ public:
       a.read(data_, io_ok, slave, domain, interval, dt, cycle_ns_,
              commissioning_disabled_, position_scale_, velocity_scale_,
              speed_limit_);
+      if (has_ml_ && (&a == ml_.axes[0] || &a == ml_.axes[1]) &&
+          (!a.feedback_valid || a.guard_.fault() ||
+           (std::isfinite(a.calibration_midpoint) &&
+            std::abs(a.position_ - previous_position) >
+                2 * speed_limit_ * std::max(dt, cycle_ns_ * 1e-9) +
+                    4 / position_scale_))) {
+        a.calibration_midpoint = NAN;
+      }
       if (has_pitch_ && a.name == "bottom_motor") {
         // A reset or wrap can change the encoder coordinate while the PDOs
         // still look healthy. Include room for adjacent PDO timing and counts.
@@ -554,6 +661,10 @@ public:
                     a.forward_limit_);
         pitch_valid_.store(pitch_.valid == 1);
       }
+    }
+    if (has_ml_) {
+      ml_.read();
+      ml_valid_ = ml_.valid == 1.;
     }
     return hardware_interface::return_type::OK;
   }

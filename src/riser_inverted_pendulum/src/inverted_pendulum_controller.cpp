@@ -11,6 +11,42 @@ using Callback = controller_interface::CallbackReturn;
 using Result = controller_interface::return_type;
 
 namespace {
+const std::vector<std::string> ModelParameters{"lower_pendulum_angle_rad",
+                                               "upper_pendulum_angle_rad",
+                                               "viscosity",
+                                               "gravity",
+                                               "mass",
+                                               "height",
+                                               "max_rate_rad_s",
+                                               "is_male",
+                                               "hard_lower_angle_rad",
+                                               "hard_upper_angle_rad"};
+
+logic::Parameters
+model_parameters(const std::vector<rclcpp::Parameter> &current,
+                 const std::vector<rclcpp::Parameter> &changes = {}) {
+  auto values = current;
+  for (const auto &change : changes) {
+    const auto found = std::find(ModelParameters.begin(), ModelParameters.end(),
+                                 change.get_name());
+    if (found != ModelParameters.end())
+      values[found - ModelParameters.begin()] = change;
+  }
+
+  logic::Parameters parameters;
+  parameters.lower_pendulum_angle_rad = values[0].as_double();
+  parameters.upper_pendulum_angle_rad = values[1].as_double();
+  parameters.viscosity = values[2].as_double();
+  parameters.gravity = values[3].as_double();
+  parameters.mass = values[4].as_double();
+  parameters.height = values[5].as_double();
+  parameters.max_rate_rad_s = values[6].as_double();
+  parameters.is_male = values[7].as_bool();
+  parameters.hard_lower_angle_rad = values[8].as_double();
+  parameters.hard_upper_angle_rad = values[9].as_double();
+  return parameters;
+}
+
 double angle_rate_limit(const std::string &description,
                         const std::string &joint_name) {
   for (const auto &component :
@@ -69,31 +105,66 @@ Callback InvertedPendulumController::on_init() {
     auto_declare("lower_pendulum_angle_rad", defaults.lower_pendulum_angle_rad);
     auto_declare("upper_pendulum_angle_rad", defaults.upper_pendulum_angle_rad);
     auto_declare("viscosity", defaults.viscosity);
+    auto_declare("gravity", defaults.gravity);
     auto_declare("mass", defaults.mass);
     auto_declare("height", defaults.height);
     auto_declare("max_rate_rad_s", 0.);
     auto_declare("is_male", defaults.is_male);
-    parameter_guard_ = get_node()->add_on_set_parameters_callback(
+    auto_declare("hard_lower_angle_rad", defaults.hard_lower_angle_rad);
+    auto_declare("hard_upper_angle_rad", defaults.hard_upper_angle_rad);
+    validate_parameters_ = get_node()->add_on_set_parameters_callback(
         [this](const std::vector<rclcpp::Parameter> &parameters) {
           rcl_interfaces::msg::SetParametersResult result;
-          result.successful = !active_.load();
-          if (!result.successful) {
-            result.reason = "Deactivate before editing parameters";
-            return result;
-          }
+          publish_candidate_ = false;
           for (const auto &parameter : parameters) {
-            if (parameter.get_name() == "mass" &&
-                (parameter.get_type() !=
-                     rclcpp::ParameterType::PARAMETER_DOUBLE ||
-                 !std::isfinite(parameter.as_double()) ||
-                 parameter.as_double() < 0.)) {
-              result.successful = false;
-              result.reason =
-                  "mass must be a finite nonnegative number in kilograms";
-              break;
+            const auto &name = parameter.get_name();
+            if (name == "hard_lower_angle_rad" ||
+                name == "hard_upper_angle_rad") {
+              result.reason = "Set hard angles in the startup parameters";
+              return result;
+            }
+            // parameters controlling which interfaces we're controlling will
+            // require deactivation and reconfiguration.
+            if (active_.load() &&
+                (name == "mode" || name == "read_time_interface")) {
+              result.reason = "Deactivate and reconfigure to change interfaces";
+              return result;
+            }
+            publish_candidate_ |=
+                std::find(ModelParameters.begin(), ModelParameters.end(),
+                          name) != ModelParameters.end();
+          }
+          if (publish_candidate_) {
+            const auto settings = model_parameters(
+                get_node()->get_parameters(ModelParameters), parameters);
+            if (const auto *error = logic::InvertedPendulumLogic::prepare(
+                    settings, candidate_)) {
+              result.reason = error;
+              return result;
             }
           }
+          result.successful = true;
           return result;
+        });
+    publish_parameters_ = get_node()->add_post_set_parameters_callback(
+        [this](const std::vector<rclcpp::Parameter> &) {
+          if (publish_candidate_) {
+            configurations_[write_slot_] = candidate_;
+            write_slot_ =
+                middle_slot_.exchange(write_slot_ | Pending) & ~Pending;
+          }
+        });
+    return_to_vertical_ = get_node()->create_service<std_srvs::srv::Trigger>(
+        "~/return_to_vertical",
+        [this](std_srvs::srv::Trigger::Request::SharedPtr,
+               std_srvs::srv::Trigger::Response::SharedPtr response) {
+          response->success = logic_.set_state(logic::RETURN_TO_VERTICAL);
+        });
+    activate_pendulum_ = get_node()->create_service<std_srvs::srv::Trigger>(
+        "~/activate_pendulum",
+        [this](std_srvs::srv::Trigger::Request::SharedPtr,
+               std_srvs::srv::Trigger::Response::SharedPtr response) {
+          response->success = logic_.set_state(logic::PENDULUM_ACTIVE);
         });
   } catch (const std::exception &error) {
     RCLCPP_ERROR(get_node()->get_logger(), "%s", error.what());
@@ -105,7 +176,6 @@ Callback InvertedPendulumController::on_init() {
 Callback
 InvertedPendulumController::on_configure(const rclcpp_lifecycle::State &) {
   try {
-    logic::Parameters parameters;
     const auto node = get_node();
     read_time_name_ = node->get_parameter("read_time_interface").as_string();
     const auto mode = node->get_parameter("mode").as_string();
@@ -117,34 +187,23 @@ InvertedPendulumController::on_configure(const rclcpp_lifecycle::State &) {
     } else if (mode == "backboard") {
       joint_name_ = "backboard_pitch";
       ankle_torque_projection_ = 1.;
+    } else if (mode == "ml") {
+      joint_name_ = "ml_angle";
+      ankle_torque_projection_ = 1.; // ML uses the same T_x input by design.
     } else {
-      throw std::invalid_argument("mode must select footplate or backboard");
+      throw std::invalid_argument("mode must select footplate, backboard or ml");
     }
-    parameters.lower_pendulum_angle_rad =
-        node->get_parameter("lower_pendulum_angle_rad").as_double();
-    parameters.upper_pendulum_angle_rad =
-        node->get_parameter("upper_pendulum_angle_rad").as_double();
-    parameters.viscosity = node->get_parameter("viscosity").as_double();
-    parameters.mass = node->get_parameter("mass").as_double();
-    parameters.height = node->get_parameter("height").as_double();
-    const double requested_rate =
-        node->get_parameter("max_rate_rad_s").as_double();
-    if (!std::isfinite(requested_rate) || requested_rate < 0.)
-      throw std::invalid_argument(
-          "max_rate_rad_s must be finite and nonnegative");
-    const double model_rate =
-        angle_rate_limit(get_robot_description(), joint_name_);
-    parameters.max_rate_rad_s = requested_rate == 0.
-                                    ? model_rate
-                                    : std::min(requested_rate, model_rate);
-    parameters.is_male = node->get_parameter("is_male").as_bool();
-    // REGISTER_ROS2_CONTROL_INTROSPECTION("pendulum_torque", torque_out_);
-    if (const auto *error = logic_.configure(parameters)) {
-      RCLCPP_ERROR(get_node()->get_logger(), "%s", error);
+    logic::Configuration settings;
+    if (const auto *error = logic::InvertedPendulumLogic::prepare(
+            model_parameters(node->get_parameters(ModelParameters)),
+            settings)) {
+      RCLCPP_ERROR(node->get_logger(), "%s", error);
       return Callback::ERROR;
     }
+    model_rate_ = angle_rate_limit(get_robot_description(), joint_name_);
+    logic_.apply(settings, model_rate_);
     RCLCPP_INFO(node->get_logger(), "%s velocity cap %.6f rad/s",
-                joint_name_.c_str(), parameters.max_rate_rad_s);
+                joint_name_.c_str(), logic_.configuration().max_rate_rad_s);
   } catch (const std::exception &error) {
     RCLCPP_ERROR(get_node()->get_logger(), "%s", error.what());
     return Callback::ERROR;
@@ -229,9 +288,7 @@ InvertedPendulumController::on_activate(const rclcpp_lifecycle::State &) {
     reset();
     return Callback::ERROR;
   }
-  /* if (mass == 0.)
-    mass = wrench_interface_.handles[MASS]->get_optional(1).value_or(
-        logic::Unavailable); */
+  apply_pending_configuration();
   if (const auto *error = logic_.activate()) {
     RCLCPP_ERROR(get_node()->get_logger(), "%s", error);
     reset();
@@ -300,6 +357,13 @@ void InvertedPendulumController::reset() {
   active_.store(false);
 }
 
+void InvertedPendulumController::apply_pending_configuration() {
+  if (middle_slot_.load() & Pending) {
+    read_slot_ = middle_slot_.exchange(read_slot_) & ~Pending;
+    logic_.apply(configurations_[read_slot_], model_rate_);
+  }
+}
+
 Result InvertedPendulumController::update(const rclcpp::Time &time,
                                           const rclcpp::Duration &period) {
   // translate from state interfaces to well-packed logical structs.
@@ -316,6 +380,7 @@ Result InvertedPendulumController::update(const rclcpp::Time &time,
     dt = acquired - previous_read_time_s_;
     previous_read_time_s_ = acquired;
   }
+  apply_pending_configuration();
   const auto result = logic_.update(inputs, time.seconds(), dt);
   // translate commands back from abstracted logic to ros2 command interfaces.
   if (!send_command(result.velocity_command)) {

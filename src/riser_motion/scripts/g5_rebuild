@@ -83,7 +83,10 @@ def manager():
         raise ValueError("Stop the manager at its owning launch terminal")
     entry = argv[index + 1 : index + 3]
     args = argv[index + 3 :]
-    if entry != ["riser_motion", "bottom_motor.launch.py"] and not (
+    if entry not in (
+        ["riser_motion", "bottom_motor.launch.py"],
+        ["riser_bringup", "ethercat.launch.py"],
+    ) and not (
         entry == ["riser_bringup", "control.launch.py"] and "backend:=ethercat" in args
     ):
         raise ValueError("Only a G5 bench launch can be restarted here")
@@ -124,18 +127,18 @@ def stop_released(node, session, changing_mask):
         components = call(
             node, ListHardwareComponents, "list_hardware_components", 4
         ).component
-        if len(components) != 1 or components[0].name != "BottomMotor":
-            raise ValueError("Expected one BottomMotor hardware component")
+        if len(components) != 1 or components[0].name != "RiserSystem":
+            raise ValueError("Expected one RiserSystem hardware component")
         hw = components[0]
         if hw.plugin_name not in (
             "mock_components/GenericSystem",
-            "riser_hardware/BottomCsvSystem",
+            "riser_hardware/RiserSystem",
         ):
             raise ValueError("Unexpected hardware plugin: " + hw.plugin_name)
         if any(i.is_claimed for i in hw.command_interfaces):
             raise ValueError("Deactivate every command owner first")
         if (
-            hw.plugin_name == "riser_hardware/BottomCsvSystem"
+            hw.plugin_name == "riser_hardware/RiserSystem"
             and hw.state.label != "unconfigured"
         ):
             raise ValueError("Complete the ordered PREOP shutdown before maintenance")
@@ -229,6 +232,7 @@ def restart(node, session, mask, saved):
                 if i.name == "bottom_motor/velocity"
                 else i.name.split("_motor/")[0] + "_profile"
                 for i in components[0].command_interfaces
+                if i.name.endswith("_motor/velocity")
             }
             states = {c.name: c.state for c in controllers}
             current = manager()

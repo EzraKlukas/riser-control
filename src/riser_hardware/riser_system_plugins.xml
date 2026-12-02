@@ -1,0 +1,1 @@
+<library path="riser_system"><class name="riser_hardware/RiserSystem" type="riser_hardware::RiserSystem" base_class_type="hardware_interface::SystemInterface"><description>One to four named Omron G5 drives sharing a stock IgH master and CSV domain.</description></class></library>

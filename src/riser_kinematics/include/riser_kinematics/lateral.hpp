@@ -1,5 +1,6 @@
 #pragma once
 #include "riser_kinematics/mapping.hpp"
+#include <string>
 
 namespace riser_kinematics {
 // Physical slide coordinates (metres), BEFORE the -1 actuator-stroke ratios.
@@ -7,21 +8,21 @@ struct SlideState {
   std::array<double, 2> position{}, velocity{}; // torso, hip
 };
 struct MlState {
-  double position = 0.0, velocity = 0.0, tangent = 0.0;
-  // Signed orthogonal residuals in m and m/s. Nonzero means the independent
-  // slides do not represent one common ML motion; no calibration is inferred.
-  double position_residual = 0.0, velocity_residual = 0.0;
+  double position = 0., velocity = 0.;
+  double separation_m = 0.; // Torso minus hip in the common lateral frame.
 };
 class LateralCoupling {
 public:
-  Error configure(std::array<double, 2> heights, Domain angle_domain) noexcept;
+  Error configure(double metres_per_rad, Domain angle_domain) noexcept;
+  // Height in metres, then CoM height, leg length and leg CoM-from-ankle
+  // as fractions of height, then single-leg, pelvis and torso mass fractions.
+  Error configure(const std::string &anthropometry, Domain angle_domain);
   Error forward(double angle, double rate, SlideState &slides) const noexcept;
   Error inverse(const SlideState &slides, MlState &ml) const noexcept;
+  double gain() const noexcept { return gain_; }
 
 private:
-  std::array<double, 2> heights_{};
+  double gain_ = 0.;
   Domain domain_{};
-  double squared_height_ = 0.0;
-  bool configured_ = false;
 };
 } // namespace riser_kinematics

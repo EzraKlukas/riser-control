@@ -53,7 +53,8 @@ WrenchAggregationController::state_interface_configuration() const {
       names.push_back(plate_names_[i] + "/" + interface);
   if (!read_time_interface_name_.empty())
     names.push_back(read_time_interface_name_);
-  names.push_back(FootPitch);
+  if (!fixed_flat_footplate_)
+    names.push_back(FootPitch);
   return {controller_interface::interface_configuration_type::INDIVIDUAL,
           names};
 }
@@ -102,6 +103,7 @@ Callback WrenchAggregationController::on_init() {
                  defaults.right.linear_transform);
     auto_declare("read_time_interface", std::string{});
     auto_declare("right_plate_enabled", true);
+    auto_declare("fixed_flat_footplate", false);
     const logic::PerturbationParameters perturbation;
     auto_declare("perturbation.multisine_peak_nm",
                  perturbation.multisine_peak_nm);
@@ -312,6 +314,7 @@ WrenchAggregationController::on_configure(const rclcpp_lifecycle::State &) {
       return Callback::ERROR;
     }
     plate_count_ = node->get_parameter("right_plate_enabled").as_bool() ? 2 : 1;
+    fixed_flat_footplate_ = node->get_parameter("fixed_flat_footplate").as_bool();
     read_time_interface_name_ =
         node->get_parameter("read_time_interface").as_string();
     csv_configured_.store(csv_configured);
@@ -364,16 +367,18 @@ WrenchAggregationController::on_activate(const rclcpp_lifecycle::State &) {
     }
     read_time_interface_ = &*found;
   }
-  const auto foot_pitch = std::find_if(
-      state_interfaces_.begin(), state_interfaces_.end(),
-      [](const auto &interface) { return interface.get_name() == FootPitch; });
-  if (foot_pitch == state_interfaces_.end()) {
-    RCLCPP_ERROR(get_node()->get_logger(), "Missing state interface %s",
-                 FootPitch);
-    reset();
-    return Callback::ERROR;
+  if (!fixed_flat_footplate_) {
+    const auto foot_pitch = std::find_if(
+        state_interfaces_.begin(), state_interfaces_.end(),
+        [](const auto &interface) { return interface.get_name() == FootPitch; });
+    if (foot_pitch == state_interfaces_.end()) {
+      RCLCPP_ERROR(get_node()->get_logger(), "Missing state interface %s",
+                   FootPitch);
+      reset();
+      return Callback::ERROR;
+    }
+    foot_pitch_interface_ = &*foot_pitch;
   }
-  foot_pitch_interface_ = &*foot_pitch;
   if (const auto *error = logic_.activate()) {
     RCLCPP_ERROR(get_node()->get_logger(), "%s", error);
     reset();
@@ -464,10 +469,11 @@ Return WrenchAggregationController::update_and_write_commands(
     if (request != logic::Capture::None)
       logic_.begin_capture(request);
   }
-  const double foot_pitch_rad =
-      logic_.capture_needs_flat_plate()
-          ? foot_pitch_interface_->get_optional(1).value_or(logic::Unavailable)
-          : logic::Unavailable;
+  double foot_pitch_rad = logic::Unavailable;
+  if (logic_.capture_needs_flat_plate())
+    foot_pitch_rad = fixed_flat_footplate_
+                         ? 0.
+                         : foot_pitch_interface_->get_optional(1).value_or(logic::Unavailable);
   const auto playback = playback_.load();
   if (playback == Playback::Requested)
     playback_.store(Playback::Running);

@@ -25,7 +25,7 @@ int main() {
                        {-.335, .335, .67},
                        {-.08, .24, .32}}};
   ReferenceMapping mapping;
-  if (mapping.configure(limits, {1.348575, .6215},
+  if (mapping.configure(limits, "1.65 .56 .50 .28 .16 .14 .54",
                         {.001003136473, -.2688279981, -.2688279981, 0.}) !=
       kin::Error::None)
     return 1;
@@ -66,4 +66,20 @@ int main() {
         std::abs(p[FootPlate] - foot_upper) > 1e-9)
       return 1;
   }
+  kin::Coordinates zero{0., .01, -.02, 0.}, physical = zero, qdot{}, jacobian{};
+  PublicCoordinates p{}, v{}, command{};
+  if (mapping.observe(physical, qdot, p, v, jacobian) != kin::Error::None)
+    return 1;
+  p[Ml] = 0.;
+  command[Ml] = .02;
+  if (mapping.update(CommandMode::AngularVelocity, command, period_s, p, v,
+                     physical, qdot, 1u << Ml, zero) != kin::Error::None)
+    return 1;
+  kin::MlState measured;
+  if (physical[kin::TorsoLateral] <= zero[kin::TorsoLateral] ||
+      mapping.observe_ml(physical, qdot, zero, measured) != kin::Error::None ||
+      std::abs(measured.position - .02 * period_s) > 1e-12 ||
+      std::abs(measured.separation_m) > 1e-12)
+    return 1;
+
 }

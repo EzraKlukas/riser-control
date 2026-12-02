@@ -130,29 +130,29 @@ int main(int argc, char **argv) {
   SlideState slides;
   MlState ml;
   CHECK(lateral.forward(0, 0, slides) == Error::NotConfigured);
-  CHECK(lateral.configure({1.348575, .6215}, {-.04, .04}) == Error::None);
+  CHECK(lateral.configure("1.65 .56 .50 .28 .16 .14 .54", {-.04, .04}) ==
+        Error::None);
+  const double gain = 1.65 * .50 * .56 / (2 * .16 * .28 + (.14 + .54) * .50);
   for (int i = -100; i <= 100; ++i) {
     const double angle = i * .0003;
     CHECK(lateral.forward(angle, .01, slides) == Error::None);
-    CHECK(near(slides.position[0], 1.348575 * std::tan(angle)));
-    CHECK(near(slides.velocity[1],
-               .6215 * (1 + std::tan(angle) * std::tan(angle)) * .01));
+    CHECK(near(slides.position[0], gain * angle));
+    CHECK(near(slides.position[1], slides.position[0]));
+    CHECK(near(slides.velocity[1], gain * .01));
     CHECK(lateral.inverse(slides, ml) == Error::None);
     CHECK(near(ml.position, angle) && near(ml.velocity, .01));
-    CHECK(near(ml.position_residual, 0) && near(ml.velocity_residual, 0));
+    CHECK(near(ml.separation_m, 0));
   }
-  slides.position = {.01, -.01};
+  slides.position = {.03, -.01};
   CHECK(lateral.inverse(slides, ml) == Error::None);
-  CHECK(std::abs(ml.position_residual) > .01);
-  const double fitted_t =
-      (1.348575 * .01 + .6215 * (-.01)) / (1.348575 * 1.348575 + .6215 * .6215);
-  CHECK(near(ml.position, std::atan(fitted_t)));
-  slides.position = {1.348575 * std::tan(.08), .6215 * std::tan(.08)};
-  CHECK(lateral.inverse(slides, ml) == Error::None && near(ml.position, .08));
+  CHECK(near(ml.separation_m, .04));
+  CHECK(near(ml.position, .01 / gain));
   CHECK(lateral.forward(.1, 0, slides) == Error::OutsideDomain);
-  CHECK(lateral.configure({0, 1}, {-.04, .04}) == Error::InvalidConfiguration);
+  CHECK(lateral.configure("1.65 .56 .50 .28 .16 .14 .10", {-.04, .04}) ==
+        Error::InvalidConfiguration);
   CHECK(lateral.forward(0, 0, slides) == Error::NotConfigured);
-  CHECK(lateral.configure({1.348575, .6215}, {-.04, .04}) == Error::None);
+
+  CHECK(lateral.configure(gain, {-.04, .04}) == Error::None);
 
   Mapping mapping;
   Coordinates q{}, qdot{}, s{}, sdot{}, back{}, velocity{};

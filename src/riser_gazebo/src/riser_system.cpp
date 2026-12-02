@@ -75,7 +75,7 @@ class AngularSystem final : public gz_ros2_control::GazeboSimSystemInterface {
       position_upper_limits_{}, velocity_limits_{};
   std::array<double, 4>
       drive_effort_{}; // Pitch torques [N m], slide forces [N].
-  std::array<double, 2> ml_heights_{};
+  double ml_max_separation_m_ = 0.;
   ReferenceMapping reference_mapping_;
   // Canonical mapping order: frame pitch, torso slide, hip slide, foot pitch.
   kin::Coordinates physical_position_{}, physical_velocity_{},
@@ -384,8 +384,9 @@ public:
             pitch_torque_limits_[axis_index] <= 0)
           throw std::runtime_error("Invalid angular servo gains");
       }
-      ml_heights_ = {hardware_parameter(hardware_info, "torso_height"),
-                     hardware_parameter(hardware_info, "hip_height")};
+      ml_max_separation_m_ = hardware_parameter(hardware_info, "ml_max_separation_m");
+      if (!std::isfinite(ml_max_separation_m_) || ml_max_separation_m_ <= 0.)
+        throw std::runtime_error("Invalid ML separation limit");
       lateral_kp_ = hardware_parameter(hardware_info, "servo_kp");
       lateral_kd_ = hardware_parameter(hardware_info, "servo_kd");
       lateral_force_limit_ =
@@ -462,7 +463,9 @@ public:
       neutral_stream >> std::ws;
       if (!neutral_stream.eof())
         throw std::runtime_error("Extra CAD neutral offsets");
-      if (reference_mapping_.configure(limits, ml_heights_, neutral_cad_) !=
+      if (reference_mapping_.configure(
+              limits, hardware_info.hardware_parameters.at("ml_anthropometry"),
+              neutral_cad_) !=
           kin::Error::None)
         throw std::runtime_error("Invalid actuator/ML mapping configuration");
       for (std::size_t i = 0; i < 2; ++i) {
@@ -650,10 +653,10 @@ public:
     };
     pitch_limits(Backboard, kin::FramePitch, 1.);
     pitch_limits(FootPlate, kin::FootPitch, kin::kFootPitchMechanismSign);
-    angular_reverse_[Ml] = limit_switch_lower_[kin::TorsoLateral] ||
-                           limit_switch_lower_[kin::HipLateral];
-    angular_forward_[Ml] = limit_switch_upper_[kin::TorsoLateral] ||
+    angular_reverse_[Ml] = limit_switch_upper_[kin::TorsoLateral] ||
                            limit_switch_upper_[kin::HipLateral];
+    angular_forward_[Ml] = limit_switch_lower_[kin::TorsoLateral] ||
+                           limit_switch_lower_[kin::HipLateral];
 
     kin::MlState ml;
     if (calibrated_ && reference_mapping_.observe_ml(q, qdot, angle_zero_,
@@ -666,7 +669,9 @@ public:
     angular_velocity_ = {qdot[kin::FramePitch],
                          kin::kFootPitchMechanismSign * qdot[kin::FootPitch],
                          calibrated_ ? ml.velocity : velocity_[Ml]};
-    const unsigned valid = calibrated_ ? enabled_angles_ : 0;
+    unsigned valid = calibrated_ ? enabled_angles_ : 0;
+    if (std::abs(ml.separation_m) >= ml_max_separation_m_)
+      valid &= ~(1u << Ml);
     for (std::size_t angle = 0; angle < AngularCount; ++angle)
       angular_valid_[angle] = (valid & (1u << angle)) != 0;
     valid_angles_.store(valid);
@@ -733,10 +738,8 @@ public:
       effort_[Backboard] = drive_effort_[BackboardJoint];
       effort_[FootPlate] =
           kin::kFootPitchMechanismSign * drive_effort_[FootPlateJoint];
-      const double tangent = std::tan(position_[Ml]);
-      effort_[Ml] = (1 + tangent * tangent) *
-                    (ml_heights_[0] * drive_effort_[TorsoJoint] +
-                     ml_heights_[1] * drive_effort_[HipJoint]);
+      effort_[Ml] = reference_mapping_.ml_gain() *
+                    (drive_effort_[TorsoJoint] + drive_effort_[HipJoint]);
       // Virtual work: tau_q = J * F_actuator. These are commanded equivalent
       // efforts, NOT measured motor forces or reconstructed linkage reactions.
       for (std::size_t axis = 0; axis < ActuatorCount; ++axis)
