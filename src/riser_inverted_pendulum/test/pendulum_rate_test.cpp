@@ -11,6 +11,8 @@ int main() {
   if (!logic::InvertedPendulumLogic::prepare(parameters, settings))
     return 1;
   parameters.mass = 70.;
+  parameters.lower_pendulum_angle_rad = -.12;
+  parameters.upper_pendulum_angle_rad = .12;
   parameters.hard_lower_angle_rad = -.16;
   parameters.hard_upper_angle_rad = .19;
   if (logic::InvertedPendulumLogic::prepare(parameters, settings))

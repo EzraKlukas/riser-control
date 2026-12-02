@@ -4,7 +4,6 @@ import argparse
 import time
 
 import rclpy
-from ament_index_python.packages import get_package_share_path
 from builtin_interfaces.msg import Time
 from control_msgs.msg import DynamicJointState
 from controller_manager_msgs.srv import ListControllers, SwitchController
@@ -149,7 +148,10 @@ class MotionCheck:
                                duration_s=1.0)
             assert sign * motion > .001, self.feedback[foot]
             assert sign * (self.feedback[motor]["position"] - motor_start) > .0003, self.feedback[motor]
-        config = get_package_share_path("riser_motion") / "config"
+        csv_examples = {
+            'velocity': 'time_s,velocity\n0,0\n0.5,0.006\n1.5,0.006\n2,0\n',
+            'position': 'time_s,position\n0,0\n1,0.004\n2,0.004\n3,0\n',
+        }
         for mode, controller, axis in [
             ("velocity", "angle_profile", foot),
             ("velocity", "motor_profile", motor),
@@ -158,12 +160,12 @@ class MotionCheck:
         ]:
             if controller != "angle_profile":
                 self.switch((controller,))
-            csv = (config / f"motion_{mode}.csv").read_text()
+            csv = csv_examples[mode]
             _, result = self.jog(controller, csv=csv, preview=True)
             assert result.accepted, result
             self.move(controller, axis, sim_seconds=4, expect_position=.002, csv=csv)
             if controller == "motor_profile":
-                rejected = (config / "motion_rejected.csv").read_text()
+                rejected = 'time_s,velocity\n0,0\n0.5,0.006\n0.5,0.003\n1,0\n'
                 for preview in (True, False):
                     _, result = self.jog(controller, csv=rejected, preview=preview)
                     assert not result.accepted and "increase" in result.message, result

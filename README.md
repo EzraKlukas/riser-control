@@ -88,9 +88,15 @@ ros2 service call /ankle_wrench/tare std_srvs/srv/SetBool '{data: true}'
 ```
 
 With the local console, choose `foot_plate_pitch` / **position**, activate
-the selected controller, and preview and start
-[footplate_initial_pitch.csv](src/riser_motion/config/footplate_initial_pitch.csv).
-It adds 0.035 rad to the settled starting position. Leave the position
+the selected controller, and preview and start a CSV with this content:
+
+```csv
+time_s,position
+0,0
+4,0.035
+```
+
+This adds 0.035 rad to the settled starting position. Leave the position
 controller active to hold the tilted plate while you spawn the participant.
 Then switch to the footplate velocity balance controller.
 

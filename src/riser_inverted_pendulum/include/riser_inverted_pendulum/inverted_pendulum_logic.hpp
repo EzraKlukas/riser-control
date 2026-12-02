@@ -40,8 +40,8 @@ struct Parameters {
   double gravity = 9.81; // m / s²
   double height = 1.65;
   double mass = 70.;
-  double max_rate_rad_s = 0.; // Zero uses the robot model cap.
-  double lower_pendulum_angle_rad = -0.12, upper_pendulum_angle_rad = 0.12;
+  double max_rate_rad_s = 0.1; // Zero uses the robot model cap.
+  double lower_pendulum_angle_rad = -0.02, upper_pendulum_angle_rad = 0.02;
   double hard_lower_angle_rad = -0.18, hard_upper_angle_rad = 0.18;
   bool is_male = true; // for gender-based constants.
   // to add and implement later: inertia gain, footplate scaling, backboard
@@ -57,7 +57,7 @@ struct Configuration {
   double inertia = 0.;
   double max_rate_rad_s = 0.;
   double com_height = 0.; // relative to floor
-  double lower_pendulum_angle_rad = -0.12, upper_pendulum_angle_rad = 0.12;
+  double lower_pendulum_angle_rad = -0.02, upper_pendulum_angle_rad = 0.02;
   double hard_lower_angle_rad = -0.18, hard_upper_angle_rad = 0.18;
 
   bool ml = true;

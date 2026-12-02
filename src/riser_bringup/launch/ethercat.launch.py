@@ -169,9 +169,14 @@ def setup(context):
             for key in ("position", "serial", "alias"):
                 values[name + "_motor_" + key] = str(axis[key])
     if backend == "real" and "bottom" in enabled:
-        angular_speed_cap = float(profile.get("footplate_rate_multiplier", 10.0)) * speed_cap
-        if not isfinite(angular_speed_cap) or angular_speed_cap < 0:
-            raise ValueError("Invalid footplate angular speed cap")
+        rate_multiplier = float(profile["footplate_rate_multiplier"])
+        angular_speed_cap = rate_multiplier * speed_cap
+        if not isfinite(angular_speed_cap) or angular_speed_cap <= 0:
+            raise ValueError(
+                f"Invalid footplate angular speed cap in {config_directory / 'axes.yaml'} "
+                f"(footplate_rate_multiplier={rate_multiplier:g}, "
+                f"max_velocity_m_s={speed_cap:g}). Set a positive finite multiplier."
+            )
         model = (
             Path(get_package_share_directory("riser_bringup"))
             / "urdf/model/kinematics.yaml"
@@ -188,28 +193,19 @@ def setup(context):
             f'<limit lower="{lower}" upper="{upper}" '
             f'velocity="{angular_speed_cap}" effort="{pitch["effort"]}"/></joint>'
         )
-        direction = LaunchConfiguration("footplate_direction").perform(context)
         gain = float(LaunchConfiguration("footplate_position_gain_s_inv").perform(context))
-        if direction and angular_speed_cap == 0:
-            raise ValueError("Footplate commands require a positive footplate_rate_multiplier")
-        if (
-            (direction and float(direction) not in (-1, 1))
-            or not isfinite(gain)
-            or gain < 0
-            or (gain > 0 and not direction)
-        ):
-            raise ValueError("Footplate commands require direction ±1 and a nonnegative position gain")
+        if not isfinite(gain) or gain < 0:
+            raise ValueError("Footplate position gain must be finite and nonnegative")
         values.update(
             footplate_lower_rad=str(pitch["lower"]),
             footplate_upper_rad=str(pitch["upper"]),
             footplate_rate_rad_s=str(angular_speed_cap),
-            footplate_direction=direction,
             footplate_position_gain_s_inv=str(gain),
         )
         position_command = '<command_interface name="position"/>' if gain > 0 else ""
-        velocity_command = '<command_interface name="velocity"/>' if direction else ""
         resources.append(
-            f'<joint name="foot_plate_pitch">{position_command}{velocity_command}'
+            f'<joint name="foot_plate_pitch">{position_command}'
+            '<command_interface name="velocity"/>'
             f'<param name="lower">{lower}</param><param name="upper">{upper}</param>'
             f'<param name="velocity_limit">{angular_speed_cap}</param>'
             '<state_interface name="position"/>'
@@ -217,7 +213,7 @@ def setup(context):
             '<state_interface name="reverse_limit"/><state_interface name="forward_limit"/></joint>'
         )
         for name, mode in [("angle_profile", "velocity"), ("angle_position_profile", "position")]:
-            if not direction or (mode == "position" and gain == 0):
+            if mode == "position" and gain == 0:
                 continue
             controllers.append(name)
             manager_params[name] = deepcopy(controller_type)
@@ -272,7 +268,7 @@ def setup(context):
             fixed_flat_footplate=True,
         )
         balance = config["inverted_pendulum"]["ros__parameters"]
-        footplate_enabled = bool(values.get("footplate_direction"))
+        footplate_enabled = "bottom" in enabled
         available_modes = [mode for mode, available in
                            (("footplate", footplate_enabled), ("ml", ml_enabled))
                            if available]
@@ -451,6 +447,5 @@ def generate_launch_description():
         default_value=str(Path(get_package_share_directory("riser_bringup")) /
                           "config/control_coordinates.json"),
     ))
-    args.append(DeclareLaunchArgument("footplate_direction", default_value=""))
     args.append(DeclareLaunchArgument("footplate_position_gain_s_inv", default_value="0"))
     return LaunchDescription(args + [OpaqueFunction(function=setup)])

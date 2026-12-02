@@ -28,7 +28,7 @@ with the commissioned lateral pair described below.
 
 Set the real speed limits in [axes.yaml](../riser_bringup/config/axes.yaml). The carriage cap is `max_velocity_m_s` (0.10 m/s).
 The optional footplate cap is that value times `footplate_rate_multiplier`.
-The shipped profile uses zero to leave footplate commands disabled. Relaunch
+The shipped multiplier is 1.0. Relaunch
 to apply profile changes. Launch sends these caps to the G5 backend and publishes them as each resource's
 `velocity_limit` in the robot description. After converting pitch commands
 through the linkage, the G5 also applies the carriage cap.
@@ -87,12 +87,12 @@ topics `/controller_manager/introspection_data/{names,values}` provide
 
 ### Motion CSV format
 
-- [Position example](config/motion_position.csv) uses `time_s,position`.
+- Position CSV uses `time_s,position`.
   Values are relative to the held position setpoint at **Start**. Activation
   and cancellation seed the hold from measured feedback. Using the held
   setpoint keeps **Start** continuous under steady tracking error. Each
   segment uses cubic smoothstep interpolation with zero endpoint rates.
-- [Velocity example](config/motion_velocity.csv) uses `time_s,velocity`.
+- Velocity CSV uses `time_s,velocity`.
   Values are signed rates and linearly interpolated. The first and last
   velocities must be zero.
 - Time starts at zero, increases strictly and is in seconds. The first value
@@ -105,7 +105,7 @@ topics `/controller_manager/introspection_data/{names,values}` provide
   duration cap is 60 s, or 60,001 rows at 1 ms intervals including both
   endpoints. The GUI and controller accept the complete CSV without an
   application-level file-size cap.
-- [Rejected example](config/motion_rejected.csv) repeats a timestamp. The
+- The validator rejects repeated timestamps. The
   same controller validates preview and execution. The GUI sends the exact
   previewed CSV content to the execution host again at **Start**. Motion
   CSVs are separate from [ankle-wrench perturbation CSVs](../riser_bringup/config/perturbation-tutorial.md).
@@ -148,10 +148,8 @@ On the laptop, use the same ROS domain and DDS configuration and open
 `bottom_motor` and check the live carriage fields. **Choose / preview CSV**
 can validate a velocity file against the inactive riserms controller. In
 **System**, confirm that calibration, profile and balance controllers are
-inactive when configured. The footplate and balance controllers require a
-positive commissioned `footplate_rate_multiplier` in the axes profile and
-`footplate_direction:=1` or `footplate_direction:=-1` to match the encoder sign.
-Keep the inhibit for this checkout. Profile activation is expected to fail
+inactive when configured. The bottom axis exposes footplate velocity, and
+`force_plates:=true` includes balance. Profile activation is expected to fail
 while inhibited. The **System** and **Data** tabs retain host
 maintenance and trial operations over SSH.
 
@@ -319,10 +317,8 @@ invalidates angular control. Carriage feedback remains independently available
 when the drive sends valid feedback. Verify setup level at the measured
 midpoint as a separate commissioning check.
 
-Before any powered real angular test, independently verify carriage
-polarity. Use `footplate_direction:=1` when positive bottom carriage motion
-raises the toes and `footplate_direction:=-1` when it lowers them. This setting
-relates signed encoder travel to CAD carriage stroke. Keep `footplate_position_gain_s_inv` zero until
+Before any powered real angular test, verify that positive bottom carriage
+motion raises the toes. Keep `footplate_position_gain_s_inv` zero until
 the existing position loop has been commissioned. Confirm drive enable and
 brake sequencing, switch polarity, loss of feedback, midpoint level, the
 toes-up transmission sign, and fresh force acquisition under supervision.

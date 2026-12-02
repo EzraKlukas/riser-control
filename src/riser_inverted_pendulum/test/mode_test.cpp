@@ -12,6 +12,8 @@ int main(int argc, char **argv) {
   params.controller_manager_update_rate = 1000;
   params.node_options = controller.define_custom_node_options();
   params.node_options.parameter_overrides({
+      rclcpp::Parameter("lower_pendulum_angle_rad", -.06),
+      rclcpp::Parameter("upper_pendulum_angle_rad", .06),
       rclcpp::Parameter("hard_lower_angle_rad", -.20),
       rclcpp::Parameter("hard_upper_angle_rad", .21),
   });

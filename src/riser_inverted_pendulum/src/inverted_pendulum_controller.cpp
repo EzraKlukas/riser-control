@@ -108,7 +108,7 @@ Callback InvertedPendulumController::on_init() {
     auto_declare("gravity", defaults.gravity);
     auto_declare("mass", defaults.mass);
     auto_declare("height", defaults.height);
-    auto_declare("max_rate_rad_s", 0.);
+    auto_declare("max_rate_rad_s", defaults.max_rate_rad_s);
     auto_declare("is_male", defaults.is_male);
     auto_declare("hard_lower_angle_rad", defaults.hard_lower_angle_rad);
     auto_declare("hard_upper_angle_rad", defaults.hard_upper_angle_rad);
