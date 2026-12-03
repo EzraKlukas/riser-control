@@ -486,7 +486,7 @@ after successful unconfigure.
 ```bash
 set -o pipefail
 ETHERCAT_CLI=/opt/etherlab/bin/ethercat \
-  bash src/riser_hardware/scripts/shutdown_bottom_motor.sh | tee "$RUN/shutdown.log"
+  bash src/riser_hardware/scripts/shutdown_g5_drives.sh | tee "$RUN/shutdown.log"
 sudo journalctl -k -b --since "$(cat "$RUN/start-time")" --no-pager > "$RUN/kernel.log"
 grep -E 'Disabled PDO summary|Incomplete OP detail|Overrun' "$RUN/launch.log"
 ```

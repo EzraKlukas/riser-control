@@ -117,7 +117,8 @@ class Console(W.QWidget):
         if self.host:
             self.buttons(motion, {
                 "Clear selected G5 fault": self.clear_fault,
-                "Ordered bottom shutdown": self.shutdown_drive,
+                "Clear all G5 faults": self.clear_all_faults,
+                "Ordered G5 shutdown": self.shutdown_drive,
             })
             self.index = self.field(motion, "SDO index", "0x603f")
             self.sub = self.field(motion, "Subindex", "0")
@@ -769,18 +770,22 @@ class Console(W.QWidget):
             ["bash", "src/riser_hardware/scripts/reset_g5_fault.sh", *self.address()]
         )
 
+    def maintenance_master(self):
+        if not getattr(self, "real", False):
+            raise ValueError("Connect to the real EtherCAT graph or load its robot description")
+        return self.hw["master_index"]
+
+    def clear_all_faults(self):
+        self.remote([
+            "bash", "src/riser_hardware/scripts/reset_g5_fault.sh",
+            "--all", self.maintenance_master(),
+        ])
+
     def shutdown_drive(self):
-        if self.axis.currentText() != "bottom_motor":
-            raise ValueError("Select bottom_motor for the ordered bottom shutdown")
-        self.address()
-        self.remote(
-            ["bash", "src/riser_hardware/scripts/shutdown_bottom_motor.sh"]
-            + (
-                ["--stop-profile"]
-                if "motor_profile  active" in self.snapshot.get("controllers", "")
-                else []
-            )
-        )
+        self.remote([
+            "bash", "src/riser_hardware/scripts/shutdown_g5_drives.sh",
+            "--stop-controllers", self.maintenance_master(),
+        ])
 
     def upload(self):
         index, sub = int(self.index.text(), 0), int(self.sub.text(), 0)

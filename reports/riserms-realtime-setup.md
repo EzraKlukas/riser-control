@@ -403,7 +403,7 @@ and idle/PREOP after shutdown. Treat a DC warning, unexplained motion,
 nonzero alarm, or unexpected OP exit as a stop before any hold.
 
 ```bash
-bash src/riser_hardware/scripts/shutdown_bottom_motor.sh
+bash src/riser_hardware/scripts/shutdown_g5_drives.sh
 journalctl -k -b --no-pager --grep='Slave did not sync|EtherCAT'
 ```
 
@@ -459,13 +459,15 @@ enabled state. The controller commands zero velocity and provides no
 position correction. It retains enable when the profile timer ends.
 
 At the end of the observation window, confirm the mechanism is
-supported before removing torque. Run the ordered helper while the
-launch is still running. The helper deactivates the profile, verifies
-the velocity interface is unclaimed, and requests PREOP before
+supported before removing torque. The unclaimed axis remains enabled until
+shutdown. Run the ordered helper while the
+launch is still running. The helper deactivates controllers claiming motor
+commands, checks that the interfaces are unclaimed, and requests PREOP for
+all supported G5 drives before
 releasing the master.
 
 ```bash
-bash src/riser_hardware/scripts/shutdown_bottom_motor.sh --stop-profile
+bash src/riser_hardware/scripts/shutdown_g5_drives.sh --stop-controllers
 ```
 
 Confirm idle/PREOP, zero alarm and detail, and a disabled statusword.

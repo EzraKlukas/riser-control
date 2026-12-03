@@ -56,7 +56,10 @@ Proceed to powered operation using the
 With `commissioning_disabled:=0`, hardware activation can release the brakes.
 Each unclaimed drive commands zero velocity and reports `ready=2` once
 operation is enabled.
-The console’s ordered shutdown action is specific to the bottom drive.
+The console’s ordered shutdown releases active motor controllers and puts all
+supported G5 drives on the selected master into PREOP before releasing the
+master. Fault reset offers selected-drive and all-drive actions. Reset requires
+an idle master and disabled operation on the targeted drives.
 
 ## Calibrate and balance
 
