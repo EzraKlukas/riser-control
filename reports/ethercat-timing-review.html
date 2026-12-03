@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RISER EtherCAT timing and integration review</title>
+<style>
+  :root { color-scheme: light; --ink: #172c31; --muted: #465d64; --paper: #f6f8f5; --white: #fff; --line: #cddbd8; --accent: #00665a; --warning: #86421b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.6 system-ui, sans-serif; }
+  main { max-width: 73rem; padding: 2.5rem clamp(1rem, 4vw, 3rem); margin: auto; }
+  header { border-bottom: 2px solid var(--accent); padding-bottom: 1.5rem; }
+  h1, h2, h3 { line-height: 1.2; }
+  h1 { font-size: clamp(2rem, 5vw, 3.5rem); margin: 0 0 1rem; letter-spacing: -.035em; }
+  h2 { margin-top: 2.6rem; }
+  p, li { max-width: 84ch; }
+  a { color: var(--accent); text-underline-offset: .15em; }
+  code { background: #e8efec; border-radius: .25rem; padding: .05em .22em; overflow-wrap: anywhere; }
+  .grid { display: grid; gap: .8rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); margin-top: 1.4rem; }
+  .card { background: var(--white); border: 1px solid var(--line); border-radius: .65rem; padding: .9rem 1.1rem; }
+  .card strong { display: block; color: var(--accent); font-size: 1.45rem; }
+  .note { border-left: .26rem solid var(--warning); padding: .1rem 1rem; background: #fff5e8; }
+  .table-scroll { overflow-x: auto; }
+  table { background: var(--white); width: 100%; border-collapse: collapse; }
+  caption { text-align: left; color: var(--muted); padding: .4rem 0; }
+  th, td { border-bottom: 1px solid var(--line); padding: .7rem; text-align: left; vertical-align: top; }
+  thead th { background: #dfece8; }
+  td:first-child { width: 23%; }
+  .timeline { display: grid; grid-template-columns: repeat(5, 1fr); gap: .35rem; list-style: none; padding: 0; }
+  .timeline li { background: #e3efeb; border-top: .2rem solid var(--accent); padding: .55rem; min-width: 0; text-align: center; }
+  .timeline b { display: block; }
+  nav { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; margin-top: 1rem; }
+  label, select { font: inherit; }
+  select { max-width: 100%; padding: .3rem; margin-left: .3rem; }
+  output { display: block; margin-top: .6rem; }
+  .ref { color: var(--muted); font-size: .92rem; }
+  @media (max-width: 40rem) { .timeline { grid-template-columns: 1fr; } .timeline li { text-align: left; } }
+  @media print { body { background: white; } main { padding: 0; } nav, .interactive { display: none; } tr, .card { break-inside: avoid; } }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>RISER EtherCAT timing and integration review</h1>
+  <p>The real loop targets <strong>1,000 µs</strong>. The motor driver latches a timing fault when an established read-to-read interval exceeds <strong>5,000 µs</strong>. A shorter interval can still fault if the EtherCAT exchange is incomplete. A gap in a bag alone does not locate a missed control cycle.</p>
+  <p class="ref">Scope: source review and existing timing evidence. The three-drive network, powered stop time and original trial bag were unavailable for measurement in this session.</p>
+  <nav aria-label="Report sections">
+    <a href="#integration">Integration findings</a><a href="#bounds">Timing bounds</a><a href="#loss">Missing samples</a><a href="#target">5–10% target</a>
+  </nav>
+</header>
+
+<section id="integration">
+  <h2>Integration findings</h2>
+  <ol>
+    <li><strong>Qualify communications before releasing brakes.</strong> The configured drive identities, position map and enabled mask are checked at configure and activate. The driver also validates connected, excluded motors. Keep all three verified serials in <code>axes.yaml</code> even if testing one motor. Use <code>commissioning_disabled:=1</code> for the first cyclic checkout. In the powered configuration, any selected healthy motor can enable at zero velocity before a controller claims it. The ordered shutdown helper now requests PREOP for all supported G5 drives. Verify the complete shutdown path with the three-drive configuration before powered use. <span class="ref"><a href="../src/riser_hardware/include/riser_hardware/g5_topology.hpp">Topology validation</a> · <a href="../src/riser_hardware/src/g5_axis.hpp">Servo staging</a> · <a href="../src/riser_hardware/scripts/shutdown_g5_drives.sh">G5 shutdown helper</a></span></li>
+    <li><strong>Match the drive setup as well as the identity.</strong> The real launch uses one encoder scale and one motor speed cap for all three axes. Verify that gearing, encoder units and linear travel per revolution actually match. Check the signed response of both limit switches and brake wiring per axis. Verify both lateral spans against the 560 mm estimate and 600 mm search budget, and keep the 1 kHz manager rate paired with the 1 ms PDO/DC cycle when supplying a custom controller YAML. A controller-manager rate override does not change the hardware cycle in the generated robot description. <span class="ref"><a href="../src/riser_bringup/config/axes.yaml">Axis configuration</a> · <a href="../src/riser_bringup/launch/ethercat.launch.py">Real launch</a></span></li>
+    <li><strong>Check force data before activating balance.</strong> The real chain expects the EK1100 followed immediately by the expected ELM3604, and currently reads three channels from the left plate. Check channel wiring, the amplifier/plate calibration and the torque sign with a known-direction load. Verify a stable, advancing acquisition stamp and valid wrench. One invalid wrench can return a controller error even while the motors continue to exchange PDOs. After a motor fault, a healthy-looking position value can still be retained from an earlier cycle and calibration can be invalidated. <span class="ref"><a href="../src/riser_hardware/src/elm3604.hpp">ELM3604 input</a> · <a href="../src/riser_hardware/src/riser_system.cpp">Hardware read and calibration</a> · <a href="../src/riser_inverted_pendulum/src/inverted_pendulum_controller.cpp">Pendulum adapter</a></span></li>
+    <li><strong>Keep launch failures distinct from timing faults.</strong> The real launch still starts separate controller spawners concurrently. Jazzy spawners share a lock, so a first spawner waiting for a manager that failed topology or hardware configuration can make subsequent spawners report lock timeouts. Diagnose the first manager error first. For a later code change, serializing those groups would reduce this ambiguity, as in the Gazebo launch. <span class="ref"><a href="../src/riser_bringup/launch/ethercat.launch.py">EtherCAT spawners</a> · <a href="../src/riser_bringup/launch/control.launch.py">Gazebo sequencing</a></span></li>
+  </ol>
+</section>
+
+<section id="bounds">
+  <h2>What the loop actually enforces</h2>
+  <div class="grid">
+    <div class="card"><strong>1,000 µs</strong>Nominal controller and bus cycle</div>
+    <div class="card"><strong>±50 / ±100 µs</strong>Proposed 5% / 10% interval bands</div>
+    <div class="card"><strong>&gt;5,000 µs</strong>Current late-interval motor fault after acquisition</div>
+  </div>
+  <p>Given consecutive monotonic read-entry timestamps, <code>Δt = t[n] − t[n−1]</code>. Interval jitter is <code>Δt − 1 ms</code>. Wake latency instead compares a wake to its scheduled time. Execution time measures read through write. EtherCAT phase is when the exchange occurs relative to slave sampling or latching. Two reads exactly 1 ms apart can both arrive late relative to the drives.</p>
+  <ol class="timeline" aria-label="One control cycle and its recording path">
+    <li><b>Slave</b>samples or latches</li>
+    <li><b>Read</b>receive PDOs</li>
+    <li><b>Update</b>apply control law</li>
+    <li><b>Write</b>send next PDOs</li>
+    <li><b>Record</b>asynchronous ROS path</li>
+  </ol>
+  <div class="table-scroll"><table>
+    <caption>Checks that can affect hardware motion or the controller state</caption>
+    <thead><tr><th scope="col">Layer</th><th scope="col">Check and effect</th></tr></thead>
+    <tbody>
+      <tr><td>Host scheduling</td><td>The real launch requests CPU 3, FIFO priority 80 and memory locking by default. Verify those settings on the running update thread. Controller-manager overrun handling reports overruns. CPU affinity, realtime priority and memlock improve scheduling, but the application has no proof of a worst-case wake or completion time. <a href="https://control.ros.org/jazzy/doc/ros2_control/controller_manager/doc/userdoc.html#using-ros2-control-node">Jazzy controller manager</a></td></tr>
+      <tr><td>Motor interval and PDOs</td><td>The read entry uses <code>steady_clock</code>. Nonfinite/nonpositive time faults, and <code>Δt &gt; 5 × cycle</code> faults once healthy feedback has been seen. There is no positive lower interval bound. A 2 ms interval by itself passes. The first established incomplete motor-domain WKC or loss of slave OP latches a feedback fault. Initial acquisition allows up to 10 s for healthy feedback, and explicit I/O errors can trip immediately. Because the motors share a domain, an incomplete working counter can affect all selected motors. <a href="../src/riser_hardware/include/riser_hardware/csv_logic.hpp">CSV guard</a> · <a href="../src/riser_hardware/src/g5_axis.hpp">G5 PDO checks</a></td></tr>
+      <tr><td>Command and frame delivery</td><td>A latched host fault stages zero velocity and requests G5 Shutdown (<code>0x0006</code>) when a subsequent write can deliver it. A sync-queue call error is handled before staging. A domain-queue or send error is latched after staging, so delivery of the stop depends on a later successful exchange. Hardware read/write still return <code>OK</code> while the drive guard can latch. If the host or link stalls, the independent stop and the drive/ESC watchdog are what can remove torque. Verify the configured watchdog timeout, actual response and stop time on the connected setup. <a href="../src/riser_hardware/src/riser_system.cpp">Hardware send/read paths</a> · <a href="g5-motion-bringup.md">G5 commissioning</a></td></tr>
+      <tr><td>DC and the drive</td><td>IgH gets application time at read entry and queues reference/slave clock correction during write. The G5 default SYNC0 shift is 650 µs. This is a phase setting. The code checks call errors and WKC, and does not measure a per-cycle DC phase-error limit. SM2 output watchdogs are requested in the PDO map. A verified hardware watchdog timeout and brake response are separate from the host's 5 ms guard. <a href="../src/riser_hardware/src/g5_axis.hpp">SYNC0/PDO configuration</a> · <a href="../src/riser_bringup/launch/ethercat.launch.py">Shift default</a></td></tr>
+      <tr><td>Force acquisition</td><td>The ELM has a separate domain. WKC/OP or status failures, or an unchanged two-bit counter on any of the three channels, invalidate the sample. It checks for a change rather than exactly one increment. A counter leap by two or three can pass, and increments lost over a modulo wrap are ambiguous. The exported read time advances only for a valid sample and uses host system time immediately after receive. It is a host timestamp, not a terminal conversion timestamp. <a href="../src/riser_hardware/src/elm3604.hpp">ELM sample check</a> · <a href="../src/riser_hardware/src/riser_system.cpp">Acquisition timestamp</a></td></tr>
+      <tr><td>Controller-specific checks</td><td>Motion profiles use a 5 ms maximum period by default. Jog and trajectory playback also check drive readiness and use a 600 ms heartbeat timeout. Calibration rejects invalid feedback and nonsensical periods and has a 180 s phase timeout. Wrench aggregation marks bad inputs invalid while returning <code>OK</code>. Tare/weigh skips duplicate stamps and aborts on backwards time or a gap over 100 ms. The active pendulum can return <code>ERROR</code> on a single invalid wrench or angle, and accepts a finite nonnegative acquisition interval without a separate upper bound. These are distinct from the motor timing trip. <a href="../src/riser_motion/config/controllers.yaml">Motion defaults</a> · <a href="../src/riser_calibration/src/calibration_controller.cpp">Calibration</a> · <a href="../src/riser_wrench_aggregation/include/riser_wrench_aggregation/wrench_aggregation_logic.hpp">Wrench logic</a> · <a href="../src/riser_inverted_pendulum/include/riser_inverted_pendulum/inverted_pendulum_logic.hpp">Pendulum logic</a></td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">The 5 ms motor guard detects a late read when execution resumes. A hard-realtime claim requires a demonstrated bound on the relevant end-to-end deadline and a verified response if the host or network cannot deliver a shutdown PDO.</p>
+  <p>For a follow-up change, use a monotonic acquisition interval for balance integration and keep the system-time stamp for correlation with other streams. A system-clock step can change the current pendulum interval even when the motor guard measures regular reads. <a href="../src/riser_hardware/src/riser_system.cpp">Hardware clock selection</a> · <a href="../src/riser_inverted_pendulum/src/inverted_pendulum_controller.cpp">Pendulum interval calculation</a></p>
+</section>
+
+<section id="loss">
+  <h2>How a missing sample can reach a bag unnoticed</h2>
+  <div class="interactive card">
+    <label for="case">Illustrative 2 ms gap</label>
+    <select id="case">
+      <option value="publish">Publisher skips one update</option>
+      <option value="late">One host cycle is late</option>
+      <option value="storage">Recorder misses one message</option>
+    </select>
+    <output id="example" for="case" aria-live="polite">Hardware reads at 0, 1 and 2 ms. ROS publishes at 0 and 2 ms. The bag gap is 2 ms even though every motor exchange can be healthy.</output>
+  </div>
+  <ol>
+    <li><strong>Acquisition can advance without preserving every conversion.</strong> A valid motor WKC confirms a domain exchange. The motor PDOs carry encoder values and status, with no exported per-drive sample sequence. ELM counter leaps can go unflagged as described above. Conversely, a motor exchange fault can still produce a ROS row with retained numeric position or velocity. Record and inspect <code>feedback_valid</code>, <code>ready</code>, <code>host_fault</code> and wrench <code>valid</code>. The motor <code>velocity</code> is the scaled G5 PDO value, so a 2 ms bag gap alone cannot double it. <a href="../src/riser_hardware/src/g5_axis.hpp">Motor feedback export</a></li>
+    <li><strong>ROS can deliberately publish less often or skip a publication.</strong> <code>/g5_plot/dynamic_joint_states</code> is configured for 25 Hz, about 40 ms per message. The main joint-state broadcaster can run at the manager rate. Jazzy's broadcaster stamps messages with its update time and uses the nonblocking realtime publisher. When the worker is busy, a handoff can fail while the broadcaster still returns success. A failed interface read can also leave a previous value in the outgoing message. <a href="../src/riser_bringup/launch/ethercat.launch.py">Broadcaster rates</a> · <a href="https://github.com/ros-controls/ros2_controllers/blob/4.42.1/joint_state_broadcaster/src/joint_state_broadcaster.cpp#L383-L431">Installed Jazzy broadcaster version</a></li>
+    <li><strong>Transport and recording add independent loss paths.</strong> Discovery can miss initial publications. DDS QoS, history and backpressure can affect what reaches the recorder. A paused recorder, a full writer cache or slow storage can leave gaps with no motor fault. Compare embedded source stamps with bag reception times. A reception-only spike is consistent with buffering or scheduling. A source-stamp gap can result from a late update, a skipped publish or a lost intervening message. The trial script checks topic presence and prints counts and maximum reception gaps, with no per-topic gap threshold or sequence test. <a href="../src/riser_motion/scripts/g5_trial">Trial recorder and verifier</a> · <a href="https://github.com/ros2/rosbag2/tree/jazzy#overriding-qos-profiles">Jazzy rosbag2 QoS</a></li>
+  </ol>
+  <p>To localize a future loss, record a monotonically increasing hardware read sequence, per-domain good/bad exchange counts, ELM counter deltas, and publisher handoff attempts/skips. Put source sequence and timestamps on delivered samples and collect both source and reception times. Use preallocated counters or a bounded buffer with draining off the update thread. The checked local recorder CLI provides QoS and cache controls, but does not advertise the newer loss-statistics rate option. Check the target's installed CLI before depending on loss events. <a href="bag_timing.ipynb">Existing bag analysis notebook</a></p>
+</section>
+
+<section id="target">
+  <h2>How to assess a 5–10% jitter target</h2>
+  <ol>
+    <li><strong>Start with ±100 µs as an observed qualification target.</strong> Count intervals outside 900–1,100 µs and 950–1,050 µs simultaneously. Separately record maximum late wake, read-to-send execution time, late sends relative to the slave phase, consecutive violations, and PDO/sample freshness. A short catch-up interval can follow a late read. Treat percentile targets and excursion counts separately from a stop threshold.</li>
+    <li><strong>Measure under the actual workload.</strong> First collect torque-inhibited data with all three G5s and the ELM in OP. Compare runs with and without the intended controller set, broadcasters, DDS traffic and disk recording. Check actual FIFO priority, CPU affinity, IRQ placement and memory locking. Keep GUI/recording work off the update CPU where practicable, then repeat the same test. Validate powered idle and controller handoff separately. No trace from a host-only scheduler test establishes the three-drive bound.</li>
+    <li><strong>Keep the existing fault policy while gathering evidence.</strong> Consider a separate upper deadline trip only after showing that it corresponds to an unacceptable bus age or phase and that shutdown and brake behavior are acceptable for the resulting trip rate. A symmetric 5% fault band would also trip on short catch-up intervals. Reducing the host guard does not improve scheduling jitter. Keep WKC, feedback and watchdog checks independent of any new threshold.</li>
+  </ol>
+  <p class="ref">Existing evidence for comparison: a host-only cyclictest session observed 43 µs maximum wake latency. The adjacent 1 kHz ROS mock diagnostics imply intervals of approximately 881–1,110 µs, and a subscriber saw a maximum source-stamp gap of about 3.97 ms. Those measurements reflect different layers or runs, and the subscriber gap may include publication or transport loss. They do not establish a powered three-axis deadline or identify the cause of the reported bag gap. <a href="riserms-realtime-setup.md">Realtime host measurements</a> · <a href="riserms-ethercat-commissioning.md">Commissioning evidence</a></p>
+</section>
+</main>
+<script>
+  const cases = {
+    publish: "Hardware reads at 0, 1 and 2 ms. ROS publishes at 0 and 2 ms. The bag gap is 2 ms even though every motor exchange can be healthy.",
+    late: "Hardware reads at 0 and 2 ms. ROS and the bag both see a 2 ms gap. The interval alone is under the motor fault threshold. A motor WKC or ELM freshness check can still fail independently.",
+    storage: "Hardware reads and ROS publishes at 0, 1 and 2 ms. The bag contains 0 and 2 ms. Neither the hardware guard nor a sequence count at the publisher alone flags recorder loss."
+  };
+  const selection = document.querySelector("#case");
+  const example = document.querySelector("#example");
+  selection.addEventListener("change", () => {
+    example.value = cases[selection.value];
+  });
+</script>
+</body>
+</html>
