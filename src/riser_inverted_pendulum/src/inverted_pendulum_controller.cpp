@@ -47,6 +47,11 @@ model_parameters(const std::vector<rclcpp::Parameter> &current,
   return parameters;
 }
 
+std::size_t angle_state_count(const std::string &joint_name) {
+  return joint_name == "ml_angle" ? JointInterfaceNames.size()
+                                  : static_cast<std::size_t>(SEPARATION_LIMIT);
+}
+
 double angle_rate_limit(const std::string &description,
                         const std::string &joint_name) {
   for (const auto &component :
@@ -60,7 +65,9 @@ double angle_rate_limit(const std::string &description,
             [name](const auto &iface) { return iface.name == name; });
       };
       if (!has(joint.command_interfaces, "velocity") ||
-          !std::all_of(JointInterfaceNames.begin(), JointInterfaceNames.end(),
+          !std::all_of(JointInterfaceNames.begin(),
+                       JointInterfaceNames.begin() +
+                           angle_state_count(joint_name),
                        [&](const auto *name) {
                          return has(joint.state_interfaces, name);
                        }))
@@ -80,8 +87,8 @@ double angle_rate_limit(const std::string &description,
 controller_interface::InterfaceConfiguration
 InvertedPendulumController::state_interface_configuration() const {
   std::vector<std::string> names;
-  for (const auto *interface : JointInterfaceNames)
-    names.push_back(joint_name_ + "/" + interface);
+  for (std::size_t i = 0; i < angle_state_count(joint_name_); ++i)
+    names.push_back(joint_name_ + "/" + JointInterfaceNames[i]);
   for (const auto *name : WrenchInterfaceNames)
     names.push_back(wrench_source_name_ + "/" + name);
   if (!read_time_name_.empty())
@@ -191,7 +198,8 @@ InvertedPendulumController::on_configure(const rclcpp_lifecycle::State &) {
       joint_name_ = "ml_angle";
       ankle_torque_projection_ = 1.; // ML uses the same T_x input by design.
     } else {
-      throw std::invalid_argument("mode must select footplate, backboard or ml");
+      throw std::invalid_argument(
+          "mode must select footplate, backboard or ml");
     }
     logic::Configuration settings;
     if (const auto *error = logic::InvertedPendulumLogic::prepare(
@@ -216,7 +224,7 @@ InvertedPendulumController::on_activate(const rclcpp_lifecycle::State &) {
   reset();
   active_.store(true);
   {
-    for (std::size_t component = 0; component < JointInterfaceNames.size();
+    for (std::size_t component = 0; component < angle_state_count(joint_name_);
          ++component) {
       const auto name = joint_name_ + "/" + JointInterfaceNames[component];
       const auto found = std::find_if(
@@ -341,6 +349,12 @@ bool InvertedPendulumController::read_inputs(logic::Inputs &inputs) const {
       angle_.state_handles[REVERSE]->get_optional(1).value_or(1) != 0;
   inputs.forward_limit =
       angle_.state_handles[FORWARD]->get_optional(1).value_or(1) != 0;
+  if (const auto *separation = angle_.state_handles[SEPARATION_LIMIT]) {
+    const auto value = separation->get_optional(1);
+    if (!value || (*value != 0. && *value != 1.))
+      return false;
+    inputs.separation_limit = *value == 1.;
+  }
   return read_torque(inputs.ankle_wrench);
 }
 

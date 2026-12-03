@@ -13,9 +13,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from g5_calibration import Calibration
 
 
+def legacy_calibration():
+    node = Calibration()
+    node.ml = {"height_m": {"torso": 1.348575, "hip": 0.6215}}
+    return node
+
+
 def test_bottom_only_references():
     rclpy.init(args=[])
-    node = Calibration()
+    node = legacy_calibration()
     output = []
     node.pub.publish = output.append
 
@@ -77,7 +83,7 @@ def test_bottom_only_references():
 def test_four_axis_angles_invalidate_only_missing_inputs():
     axes = ("bottom_motor", "top_motor", "torso_motor", "hip_motor")
     rclpy.init(args=[])
-    node = Calibration()
+    node = legacy_calibration()
     output = []
     node.pub.publish = output.append
 

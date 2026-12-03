@@ -32,8 +32,13 @@
       name="rd"
       value="${xacro.load_yaml('$(find riser_bringup)/urdf/model/reduced_pitch.json')}" />
   <xacro:property name="c" value="${xacro.load_yaml('$(arg control_coordinates_file)')}" />
+  <xacro:property name="ml_anthropometry" value="${c['ml']['anthropometry']}" />
+  <xacro:property name="ml_leg" value="${ml_anthropometry['leg_length_per_height']}" />
+  <!-- B7/B8 slide metres per radian, matching LateralCoupling. -->
+  <xacro:property name="ml_gain"
+      value="${ml_anthropometry['participant_height_m'] * ml_leg * ml_anthropometry['com_height_per_height'] / (2 * ml_anthropometry['single_leg_mass_fraction'] * ml_anthropometry['leg_com_from_ankle_per_height'] + (ml_anthropometry['pelvis_mass_fraction'] + ml_anthropometry['torso_mass_fraction']) * ml_leg)}" />
   <xacro:property name="model_ml_velocity"
-      value="${c['ml']['velocity_rad_s'] * min(model_velocity['torso_lateral'] / k['joints']['torso_lateral']['velocity'], model_velocity['hip_lateral'] / k['joints']['hip_lateral']['velocity'])}" />
+      value="${min(c['ml']['velocity_rad_s'], model_velocity['torso_lateral'] / ml_gain, model_velocity['hip_lateral'] / ml_gain)}" />
 
   <xacro:include filename="$(find riser_bringup)/urdf/backends.xacro" />
 

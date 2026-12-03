@@ -8,12 +8,12 @@ struct LateralPair {
   std::array<G5Axis *, 2> axes{}; // torso, hip
   riser_kinematics::LateralCoupling mapping;
   double lower = 0., upper = 0., rate = 0., max_separation = 0.;
-  double position = 0., velocity = 0., valid = 0.;
+  double position = 0., velocity = 0., valid = 0., separation_limit = 0.;
   double reverse = 0., forward = 0., command = 0.;
 
   void read() {
     using namespace riser_kinematics;
-    valid = 0.;
+    valid = separation_limit = 0.;
     SlideState slides;
     reverse = forward = 0.;
     for (std::size_t i = 0; i < axes.size(); ++i) {
@@ -35,7 +35,8 @@ struct LateralPair {
     velocity = ml.velocity;
     reverse = reverse || position <= lower;
     forward = forward || position >= upper;
-    valid = std::abs(ml.separation_m) < max_separation;
+    valid = 1.;
+    separation_limit = std::abs(ml.separation_m) >= max_separation;
   }
 
   void stage(double speed_limit) {

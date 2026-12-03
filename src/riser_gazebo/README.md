@@ -103,14 +103,21 @@ carriages. Angles expose `position`, `velocity`, `valid`, and the two
 directional switches. Positive public footplate pitch raises the toes, and
 positive backboard pitch leans forward. The physical joint stream uses raw
 Gazebo pitch. The pitch switch directions follow the public angle signs.
-The ML switches OR torso and hip forward together and reverse together.
+The ML switches combine each slide's limit in the public ML direction.
+Positive ML moves both slides left using the
+[Qiao equal-width mapping](../riser_kinematics/README.md#ml-coordination).
+When calibrated slide separation reaches its configured limit,
+`ml_angle/separation_limit` is set. The inverted pendulum uses this signal
+to return to vertical while retaining ML control. The coordinates file
+specifies an absolute ML rate in rad/s, capped by the sustained speed of either
+slide.
 The same mode-switch path reserves the mechanism for calibration, motor
 profiles, angle profiles or the balance controller.
 
-Switches use measured neutral-relative actuator stroke, 3 mm inside each existing
-lower/upper hard stop, including overshoot and a 1e-10 m roundoff tolerance.
-The optional hardware parameter `limit_switch_offset` sets this inset in metres
-(default `0.003`; `0` restores exact-boundary switches). This allows position
+Switches use measured neutral-relative actuator stroke with a 1e-10 m
+roundoff tolerance. The hip and torso switch span comes from `axes.yaml`
+and is centred between their mechanical limits. Other axes use the
+`limit_switch_offset` inset in metres (default `0.003`). This allows position
 servos with gravity/tracking error to reach the switches within their reference
 bounds. The existing PD servos need a nonzero position error to hold residual
 gravity torque; in a trial, top stroke settled about 0.20 mm and bottom stroke about 2.62 mm short of
@@ -212,7 +219,7 @@ and a Windows/CAD task prompt for generating wider tables.
 ## Startup modes and controllers
 
 Use `ros2 launch riser_bringup control.launch.py backend:=gazebo` for the
-[motion workflow](../riser_motion/README.md#bounded-motion). Calibration,
+[motion workflow](../riser_motion/README.md#gazebo-with-ml-balance-and-wrench-input). Calibration,
 profile and balance controllers start inactive. The original raw command
 controllers are available for development through the controller manager:
 

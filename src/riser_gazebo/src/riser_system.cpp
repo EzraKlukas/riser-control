@@ -70,12 +70,13 @@ class AngularSystem final : public gz_ros2_control::GazeboSimSystemInterface {
   unsigned enabled_motors_ = 0, enabled_angles_ = 0;
   double motor_ready_ = 2, feedback_valid_ = 0;
   std::atomic<unsigned> valid_angles_{0};
-  double limit_switch_offset_ = 0.003; // metres inside each hard stop
+  std::array<double, ActuatorCount> limit_switch_offsets_{};
   std::array<double, kPublicJointCount> position_lower_limits_{},
       position_upper_limits_{}, velocity_limits_{};
   std::array<double, 4>
       drive_effort_{}; // Pitch torques [N m], slide forces [N].
   double ml_max_separation_m_ = 0.;
+  double ml_separation_limit_ = 0.;
   ReferenceMapping reference_mapping_;
   // Canonical mapping order: frame pitch, torso slide, hip slide, foot pitch.
   kin::Coordinates physical_position_{}, physical_velocity_{},
@@ -398,8 +399,11 @@ public:
       // Angular and actuator limits come from Xacro, in rad and m respectively.
       const auto switch_offset =
           hardware_info.hardware_parameters.find("limit_switch_offset");
-      if (switch_offset != hardware_info.hardware_parameters.end())
-        limit_switch_offset_ = std::stod(switch_offset->second);
+      const double default_switch_offset =
+          switch_offset == hardware_info.hardware_parameters.end()
+              ? 0.003 : std::stod(switch_offset->second);
+      const auto lateral_span =
+          hardware_info.hardware_parameters.find("lateral_switch_span_m");
       if (hardware_info.joints.size() != kAngularInterfaceCount ||
           hardware_info.gpios.empty() ||
           hardware_info.gpios.size() > kLinearInterfaceCount)
@@ -447,11 +451,18 @@ public:
         throw std::runtime_error("Invalid motor limits or motor resources");
       enabled_angles_ = angles_for_motors(enabled_motors_);
       Limits limits{};
-      for (const auto joint : PublicForAxis)
-        if (!std::isfinite(limit_switch_offset_) || limit_switch_offset_ < 0 ||
-            2 * limit_switch_offset_ >=
-                position_upper_limits_[joint] - position_lower_limits_[joint])
+      for (std::size_t axis = 0; axis < ActuatorCount; ++axis) {
+        const auto joint = PublicForAxis[axis];
+        const double travel =
+            position_upper_limits_[joint] - position_lower_limits_[joint];
+        double offset = default_switch_offset;
+        if ((axis == kin::TorsoLateral || axis == kin::HipLateral) &&
+            lateral_span != hardware_info.hardware_parameters.end())
+          offset = (travel - std::stod(lateral_span->second)) / 2.;
+        if (!std::isfinite(offset) || offset < 0. || 2 * offset >= travel)
           throw std::runtime_error("Invalid limit-switch offset");
+        limit_switch_offsets_[axis] = offset;
+      }
       for (std::size_t i = 0; i < PublicJointCount; ++i)
         limits[i] = {position_lower_limits_[i], position_upper_limits_[i],
                      velocity_limits_[i]};
@@ -515,6 +526,8 @@ public:
       interfaces.emplace_back(name, "forward_limit", &angular_forward_[i]);
       interfaces.emplace_back(name, "valid", &angular_valid_[i]);
     }
+    interfaces.emplace_back(public_joint_names_[Ml], "separation_limit",
+                            &ml_separation_limit_);
     for (size_t joint_index = AngularCount; joint_index < kPublicJointCount;
          ++joint_index) {
       if (!(enabled_motors_ & (1u << joint_index)))
@@ -669,9 +682,9 @@ public:
     angular_velocity_ = {qdot[kin::FramePitch],
                          kin::kFootPitchMechanismSign * qdot[kin::FootPitch],
                          calibrated_ ? ml.velocity : velocity_[Ml]};
-    unsigned valid = calibrated_ ? enabled_angles_ : 0;
-    if (std::abs(ml.separation_m) >= ml_max_separation_m_)
-      valid &= ~(1u << Ml);
+    const unsigned valid = calibrated_ ? enabled_angles_ : 0;
+    ml_separation_limit_ =
+        calibrated_ && std::abs(ml.separation_m) >= ml_max_separation_m_;
     for (std::size_t angle = 0; angle < AngularCount; ++angle)
       angular_valid_[angle] = (valid & (1u << angle)) != 0;
     valid_angles_.store(valid);
@@ -727,10 +740,10 @@ public:
         const auto joint = PublicForAxis[axis];
         limit_switch_lower_[axis] =
             position_[joint] <= position_lower_limits_[joint] +
-                                    limit_switch_offset_ + switch_tolerance;
+                                    limit_switch_offsets_[axis] + switch_tolerance;
         limit_switch_upper_[axis] =
             position_[joint] >= position_upper_limits_[joint] -
-                                    limit_switch_offset_ - switch_tolerance;
+                                    limit_switch_offsets_[axis] - switch_tolerance;
       }
       read_calibration(q, qdot);
       physical_position_ = q;

@@ -17,9 +17,9 @@
       "torso_mass_fraction": 0.54
     },
     "anthropometry_note": "Provisional simulation factors. Use measured participant geometry and verified segment mass fractions before real ML commissioning.",
-    "limit_rad": 0.24348197180382475,
-    "velocity_rad_s": 0.013828819756226319,
-    "max_separation_m": 0.01,
+    "limit_rad": 0.24,
+    "velocity_rad_s": 0.05,
+    "max_separation_m": 0.1,
     "separation_note": "Simulation limit for calibrated, signed torso-minus-hip displacement during ML control."
   },
   "servo": {

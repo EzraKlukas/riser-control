@@ -119,6 +119,14 @@ Callback CalibrationController::on_configure(const rclcpp_lifecycle::State &) {
             if (!std::isfinite(budget) || budget <= 0.)
               throw std::invalid_argument("Calibration travel must be positive and finite");
             actuators_[i].max_travel_m = budget;
+            const auto span = axis.parameters.find("calibration_switch_span_m");
+            const double estimate = span == axis.parameters.end()
+                                        ? interswitch_distance_approx_[i]
+                                        : std::stod(span->second);
+            if (!std::isfinite(estimate) || estimate <= 0. ||
+                (span != axis.parameters.end() && estimate > budget))
+              throw std::invalid_argument("Invalid calibration switch span");
+            actuators_[i].switch_span_m = estimate;
           } catch (const std::exception &error) {
             RCLCPP_ERROR(get_node()->get_logger(),
                          "Invalid calibration limits for %s: %s", axis.name.c_str(),
@@ -267,7 +275,7 @@ Result CalibrationController::update(const rclcpp::Time &,
         "phase exceeded 180 seconds without reaching its target_velocity");
   const auto index = enabled_[current_actuator_];
   auto &a = actuators_[index];
-  const double span_m = interswitch_distance_approx_[index];
+  const double span_m = a.switch_span_m;
   switch (a.state) {
   case FINDING_NEG_LIMIT:
     if (read_state(*a.lower_switch)) {

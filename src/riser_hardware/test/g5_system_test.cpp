@@ -303,7 +303,13 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
     EC_WRITE_S32(domain.bytes.data() + slaves[1].offsets.at(0x6064), 54);
     hw.read(rclcpp::Time(0), period);
     hw.write(rclcpp::Time(0), period);
-    if (target(1) || target(2))
+    const auto separation = std::find_if(
+        states.begin(), states.end(), [](const auto &state) {
+          return state.get_name() == "ml_angle/separation_limit";
+        });
+    if (separation == states.end() ||
+        separation->get_optional().value_or(0.) != 1. ||
+        target(1) <= 0 || target(1) != target(2))
       return 27;
   }
   complete = false;
@@ -368,9 +374,11 @@ int main(int argc, char **argv) {
     return 25;
   hip.forward_limit_ = 0.;
   hip.position_ += .011;
+  ml.command = -.02;
   ml.read();
   ml.stage(.1);
-  if (ml.valid || torso.command_ || hip.command_)
+  if (!ml.valid || !ml.separation_limit || torso.command_ >= 0. ||
+      torso.command_ != hip.command_)
     return 25;
 
   riser_hardware::Elm3604 elm;

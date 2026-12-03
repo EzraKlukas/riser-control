@@ -14,11 +14,14 @@ inline constexpr std::size_t kNumWrenchInterfaces = 4;
 inline constexpr const char *kCommandInterface = "velocity";
 inline constexpr std::array<const char *, kNumWrenchInterfaces>
     WrenchInterfaceNames{"torque.x", "sample_time", "valid", "subject_mass_kg"};
-inline constexpr std::array<const char *, 5> JointInterfaceNames{
-    "position", "velocity", "valid", "reverse_limit", "forward_limit"};
+inline constexpr std::array<const char *, 6> JointInterfaceNames{
+    "position", "velocity", "valid", "reverse_limit", "forward_limit",
+    "separation_limit"};
 
 enum WrenchInterfaceIndices { TX, SAMPLE_TIME, VALID, MASS };
-enum JointInterfaceIndices { POSITION, VELOCITY, CALIBRATED, REVERSE, FORWARD };
+enum JointInterfaceIndices {
+  POSITION, VELOCITY, CALIBRATED, REVERSE, FORWARD, SEPARATION_LIMIT
+};
 
 class InvertedPendulumController
     : public controller_interface::ControllerInterface {

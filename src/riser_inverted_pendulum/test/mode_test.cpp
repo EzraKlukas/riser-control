@@ -6,6 +6,8 @@ int main(int argc, char **argv) {
   using namespace riser_inverted_pendulum_controller;
   using Callback = controller_interface::CallbackReturn;
   using Result = controller_interface::return_type;
+  std::shared_ptr<hardware_interface::CommandInterface> command;
+  std::vector<std::shared_ptr<hardware_interface::StateInterface>> storage;
   InvertedPendulumController controller;
   controller_interface::ControllerInterfaceParams params;
   params.controller_name = "balance_mode_test";
@@ -29,6 +31,7 @@ int main(int argc, char **argv) {
     <joint name="ml_angle"><param name="velocity_limit">0.05</param>
     <command_interface name="velocity"/><state_interface name="position"/><state_interface name="velocity"/>
     <state_interface name="valid"/><state_interface name="reverse_limit"/><state_interface name="forward_limit"/>
+    <state_interface name="separation_limit"/>
     </joint></ros2_control></robot>)";
   if (controller.init(params) != Result::OK)
     return 1;
@@ -46,10 +49,7 @@ int main(int argc, char **argv) {
       needed.size() != 9)
     return 3;
   double rate = NAN;
-  auto command = std::make_shared<hardware_interface::CommandInterface>(
-      "foot_plate_pitch", "velocity", &rate);
-  std::vector<hardware_interface::LoanedCommandInterface> commands;
-  commands.emplace_back(command, nullptr);
+  double separation_limit = 0.;
   // A positive physical ankle torque projects to negative toes-up torque.
   // At zero mechanism angle it produces a negative mechanism rate.
   std::array<double, 9> values{0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 1.0, 0.0};
@@ -58,15 +58,28 @@ int main(int argc, char **argv) {
       "foot_plate_pitch/valid", "foot_plate_pitch/reverse_limit", "foot_plate_pitch/forward_limit",
       "ankle_wrench/torque.x",    "ankle_wrench/sample_time",
       "ankle_wrench/valid",       "ankle_wrench/subject_mass_kg"};
-  std::vector<hardware_interface::LoanedStateInterface> states;
-  std::vector<std::shared_ptr<hardware_interface::StateInterface>> storage;
-  for (size_t i = 0; i < names.size(); ++i) {
-    const auto slash = names[i].find('/');
-    storage.push_back(std::make_shared<hardware_interface::StateInterface>(
-        names[i].substr(0, slash), names[i].substr(slash + 1), &values[i]));
-    states.emplace_back(storage.back());
-  }
-  controller.assign_interfaces(std::move(commands), std::move(states));
+  const auto assign = [&](const std::string &joint) {
+    command = std::make_shared<hardware_interface::CommandInterface>(
+        joint, "velocity", &rate);
+    storage.clear();
+    std::vector<hardware_interface::LoanedCommandInterface> commands;
+    commands.emplace_back(command, nullptr);
+    std::vector<hardware_interface::LoanedStateInterface> states;
+    for (size_t i = 0; i < names.size(); ++i) {
+      const auto slash = names[i].find('/');
+      const auto resource = names[i].substr(0, slash);
+      storage.push_back(std::make_shared<hardware_interface::StateInterface>(
+          resource == "foot_plate_pitch" ? joint : resource,
+          names[i].substr(slash + 1), &values[i]));
+    }
+    if (joint == "ml_angle")
+      storage.push_back(std::make_shared<hardware_interface::StateInterface>(
+          joint, "separation_limit", &separation_limit));
+    for (const auto &state : storage)
+      states.emplace_back(state);
+    controller.assign_interfaces(std::move(commands), std::move(states));
+  };
+  assign("foot_plate_pitch");
   if (controller.on_activate(lifecycle) != Callback::FAILURE)
     return 4;
   values[2] = 1;
@@ -150,6 +163,26 @@ int main(int argc, char **argv) {
       controller.command_interface_configuration().names !=
           std::vector<std::string>{"ml_angle/velocity"})
     return 11;
+  assign("ml_angle");
+  values[0] = .03;
+  if (controller.state_interface_configuration().names.size() != 10 ||
+      controller.on_activate(lifecycle) != Callback::SUCCESS ||
+      !trigger(start))
+    return 12;
+  separation_limit = 1.;
+  if (tick() != Result::OK || !(rate < 0.) || trigger(start))
+    return 13;
+  separation_limit = 0.;
+  if (tick() != Result::OK || !(rate < 0.) || trigger(start))
+    return 14;
+  values[0] = 0.;
+  if (tick() != Result::OK || rate != 0. || !trigger(start))
+    return 15;
+  values[2] = 0.;
+  if (tick() != Result::ERROR || rate != 0.)
+    return 16;
+  controller.on_deactivate(lifecycle);
+  controller.release_interfaces();
   rclcpp::shutdown();
   return 0;
 }

@@ -50,4 +50,3 @@ def test_actuator_bounds_and_angular_speed_envelope():
         physical = k[name + "_lateral"]
         assert gain * c["limit_rad"] <= physical["upper"] + 1e-12
         assert -gain * c["limit_rad"] >= physical["lower"] - 1e-12
-        assert gain * c["velocity_rad_s"] <= physical["velocity"] + 1e-12

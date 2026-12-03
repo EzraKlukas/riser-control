@@ -40,6 +40,7 @@ public:
 private:
   const std::array<std::string, kNumActuators> joint_names_{
       "top_motor", "torso_motor", "hip_motor", "bottom_motor"};
+  // Fallback for robot descriptions without a configured switch span.
   const std::array<double, kNumActuators> interswitch_distance_approx_{
       0.2, 0.2, 0.2, 0.18};
   struct Actuator {
@@ -57,6 +58,7 @@ private:
            initial_position = 0, home = 0;
     double direction = -1.;
     double max_travel_m = 0.;
+    double switch_span_m = 0.;
   };
   void smooth_velocity(Actuator &axis, double remaining_m) const;
 

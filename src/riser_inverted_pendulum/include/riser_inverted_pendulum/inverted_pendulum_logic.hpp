@@ -28,6 +28,7 @@ struct Inputs {
   TorqueSample ankle_wrench;
   JointSample angle;
   bool reverse_limit = false, forward_limit = false;
+  bool separation_limit = false;
 };
 
 struct UpdateResult {
@@ -153,6 +154,8 @@ public:
     const double omega = inputs.angle.velocity;
     const double tau_x = inputs.ankle_wrench.T_x;
 
+    if (inputs.separation_limit && requested_state_.load() == PENDULUM_ACTIVE)
+      set_state(RETURN_TO_VERTICAL);
     const auto requested = requested_state_.load();
     if (state_ != requested) {
       state_ = requested;

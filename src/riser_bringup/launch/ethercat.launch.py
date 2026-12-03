@@ -47,12 +47,14 @@ def setup(context):
     travel_cap = float(profile["max_travel_m"])
     acceleration_cap = float(profile["max_acceleration_m_s2"])
     calibration_speed = float(profile["calibration_speed_m_s"])
+    lateral_span = float(profile["lateral_calibration_switch_span_m"])
     metres_per_revolution = float(profile["metres_per_revolution"])
     limits = (
         speed_cap,
         travel_cap,
         acceleration_cap,
         calibration_speed,
+        lateral_span,
         metres_per_revolution,
     )
     if not all(isfinite(v) and v > 0 for v in limits) or calibration_speed > speed_cap:
@@ -109,10 +111,18 @@ def setup(context):
     states = STATES.split()
     for name in enabled:
         axis = dict(axes[name])
-        default_calibration_travel = .200 if name in {"hip", "torso"} else travel_cap
-        calibration_travel = float(axis.pop("calibration_max_travel_m", default_calibration_travel))
-        if not isfinite(calibration_travel) or calibration_travel <= 0.:
+        lateral = name in {"hip", "torso"}
+        calibration_travel = float(axis.pop("calibration_max_travel_m", travel_cap))
+        if (
+            not isfinite(calibration_travel)
+            or calibration_travel <= 0.
+            or (lateral and calibration_travel < lateral_span)
+        ):
             raise ValueError(f"Invalid calibration travel for {name}")
+        switch_span = (
+            f'<param name="calibration_switch_span_m">{lateral_span}</param>'
+            if lateral else ""
+        )
         for key in ["position", "alias"]:
             if name == "bottom" and values[key]:
                 axis[key] = int(values[key], 0)
@@ -144,6 +154,7 @@ def setup(context):
         resources.append(
             f'<joint name="{joint}"><param name="velocity_limit">{speed_cap}</param>'
             f'<param name="calibration_max_travel_m">{calibration_travel}</param>'
+            f'{switch_span}'
             '<command_interface name="velocity"/>'
             '<command_interface name="calibration_midpoint"/>'
             f'<command_interface name="calibration_half_travel"/>{interfaces}</joint>'
@@ -250,7 +261,19 @@ def setup(context):
             f'<joint name="ml_angle"><param name="velocity_limit">{rate}</param>'
             '<command_interface name="velocity"/><state_interface name="position"/>'
             '<state_interface name="velocity"/><state_interface name="valid"/>'
+            '<state_interface name="separation_limit"/>'
             '<state_interface name="reverse_limit"/><state_interface name="forward_limit"/></joint>'
+        )
+        controllers.append("ml_profile")
+        manager_params["ml_profile"] = deepcopy(controller_type)
+        config["ml_profile"] = deepcopy(template)
+        config["ml_profile"]["ros__parameters"].update(
+            joint="ml_angle",
+            command_mode="velocity",
+            jog_mode=True,
+            max_velocity_rad_s=rate,
+            max_travel_m=min(angle, travel_cap),
+            max_acceleration_m_s2=0.12,
         )
     wrench_enabled = LaunchConfiguration("force_plates").perform(context) == "true"
     if pendulum_mode == "ml" and not (ml_enabled and wrench_enabled):

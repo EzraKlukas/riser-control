@@ -314,6 +314,7 @@ public:
       result.emplace_back(kMl, "position", &ml_.position);
       result.emplace_back(kMl, "velocity", &ml_.velocity);
       result.emplace_back(kMl, "valid", &ml_.valid);
+      result.emplace_back(kMl, "separation_limit", &ml_.separation_limit);
       result.emplace_back(kMl, "reverse_limit", &ml_.reverse);
       result.emplace_back(kMl, "forward_limit", &ml_.forward);
     }

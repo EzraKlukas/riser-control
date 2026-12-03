@@ -37,6 +37,13 @@ def test_angular_interfaces_and_shared_geometry():
                 assert [s.get("name") for s in control.findall("sensor")] == expected_sensors
                 for name in expected_gpios:
                     assert root.find(f"joint[@name='{name}']") is None
+                if backend == "gazebo":
+                    span = control.findtext("hardware/param[@name='lateral_switch_span_m']")
+                    assert float(span) == 0.56
+                    for axis in ("hip", "torso"):
+                        assert control.findtext(
+                            f"gpio[@name='{axis}_motor']/param[@name='calibration_switch_span_m']"
+                        ) == span
                 for j in control.findall("joint") + control.findall("gpio"):
                     commands = ["position", "velocity"] if backend == "gazebo" else [mode]
                     if j.tag == "gpio":
@@ -51,6 +58,8 @@ def test_angular_interfaces_and_shared_geometry():
                         states += ["reverse_limit", "forward_limit"]
                         if j.tag == "joint":
                             states += ["valid"]
+                        if j.get("name") == "ml_angle":
+                            states += ["separation_limit"]
                     assert [x.get("name") for x in j.findall("state_interface")] == states
             for limit in root.findall("joint/limit"):
                 limit.attrib.pop("velocity", None)
@@ -200,7 +209,17 @@ def test_neutral_frames_and_geometric_limits():
         assert float(joint.find('limit').get('upper')) == .335
     ml = root.find("joint[@name='ml_angle']/limit")
     assert float(ml.get('upper')) == c['ml']['limit_rad']
-    assert float(ml.get('velocity')) == c['ml']['velocity_rad_s'] * (0.67 / 0.02)
+    a = c["ml"]["anthropometry"]
+    leg = a["leg_length_per_height"]
+    gain = a["participant_height_m"] * leg * a["com_height_per_height"] / (
+        2 * a["single_leg_mass_fraction"] * a["leg_com_from_ankle_per_height"]
+        + (a["pelvis_mass_fraction"] + a["torso_mass_fraction"]) * leg
+    )
+    slide_rates = [
+        float(root.find(f"joint[@name='{axis}_lateral']/limit").get("velocity"))
+        for axis in ("hip", "torso")
+    ]
+    assert float(ml.get("velocity")) == min(c["ml"]["velocity_rad_s"], min(slide_rates) / gain)
     ml_control = root.find("ros2_control/joint[@name='ml_angle']")
     assert float(ml_control.find("param[@name='velocity_limit']").text) == float(ml.get('velocity'))
 

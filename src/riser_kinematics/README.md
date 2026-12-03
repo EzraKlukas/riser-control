@@ -137,9 +137,9 @@ theta = (y_torso + y_hip) / (2*K)
 
 Use signed measurements relative to each calibrated midpoint. The inverse
 reports the least-squares angle and the signed slide difference. Velocity
-uses the same inverse. A pair outside the separation limit has an invalid
-ML state, even though its diagnostic average can still be computed. The
-angle domain also keeps the argument of the B7 arcsine within ±1.
+uses the same inverse. The backends expose separation-limit crossings
+separately from ML calibration and feedback validity. The angle domain
+also keeps the argument of the B7 arcsine within ±1.
 
 Keep the length and mass factors in
 [control_coordinates.json](../riser_bringup/config/control_coordinates.json).
