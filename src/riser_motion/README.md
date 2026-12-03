@@ -30,19 +30,22 @@ colcon build --packages-up-to riser_bringup --cmake-args -DRISER_WITH_IGH=ON \
 source install/setup.bash
 ```
 
-Edit the repository [axes.yaml](../riser_bringup/config/axes.yaml) with verified
-drive identities, motor ratings, travel limits, and `ml_max_separation_m`.
+The repository [axes.yaml](../riser_bringup/config/axes.yaml) records the three
+G5 identities read on riserms. Bottom, hip, and torso are at positions 0–2,
+followed by EK1100 and ELM3604 at positions 3 and 4. Verify the motor ratings,
+travel limits, and `ml_max_separation_m` against the machine before powered tests.
 Set participant geometry in
 [control_coordinates.json](../riser_bringup/config/control_coordinates.json).
-The launch uses both files by default. Start inhibited for checkout:
+The launch uses both files by default. Start the drive checkout inhibited:
 
 ```bash
-ros2 launch riser_bringup ethercat.launch.py enabled_axes:=hip,torso \
-  force_plates:=true commissioning_disabled:=1 load_motion_inactive:=true
+ros2 launch riser_bringup ethercat.launch.py enabled_axes:=bottom,hip,torso \
+  force_plates:=false commissioning_disabled:=1
 ros2 run riser_motion g5_console --ssh-host riserms
 ```
 
-Run the console on the laptop. The ELM3604 supplies real wrench feedback;
+Run the console on the laptop. Set `force_plates:=true` for wrench acquisition.
+The ELM3604 supplies real wrench feedback;
 tare and weighing assume the footplate is flat. The lateral-only launch
 selects ML automatically. For AP footplate operation, select bottom and use
 `pendulum_mode:=footplate`. Only fitted, commissioned axes should be selected.
@@ -91,6 +94,8 @@ In **Motion**, select an axis and one of its available interfaces, activate the
 selected profile controller, then start the move. Gazebo supports ML position
 and velocity; EtherCAT supports ML velocity. Release the pendulum's claim
 before using its angle or the motors it owns in a separate profile.
+The host accepts jog timestamps up to 50 ms ahead of its ROS clock
+and up to 500 ms old.
 
 CSV headers are `time_s,position` or `time_s,velocity`. Start at time and value
 zero and use strictly increasing times. Position offsets are relative to the

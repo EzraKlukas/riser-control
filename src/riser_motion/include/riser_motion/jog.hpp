@@ -8,7 +8,7 @@
 namespace riser_motion {
 using JogClock = std::chrono::steady_clock;
 inline constexpr auto kJogRequestLifetime = std::chrono::milliseconds(500);
-inline constexpr auto kJogFutureSkew = std::chrono::milliseconds(5);
+inline constexpr auto kJogFutureSkew = std::chrono::milliseconds(50);
 
 inline std::string jog_stamp_error(std::chrono::nanoseconds age, int64_t stamp,
                                    int64_t latest_stamp) {

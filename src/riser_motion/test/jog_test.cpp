@@ -4,9 +4,9 @@ using namespace riser_motion;
 using namespace std::chrono_literals;
 
 int main() {
-  if (!jog_stamp_error(-5ms, 2, 1).empty() ||
+  if (!jog_stamp_error(-50ms, 2, 1).empty() ||
       !jog_stamp_error(500ms, 2, 1).empty() ||
-      jog_stamp_error(-5ms - 1ns, 2, 1).find("in the future") == std::string::npos ||
+      jog_stamp_error(-50ms - 1ns, 2, 1).find("in the future") == std::string::npos ||
       jog_stamp_error(500ms + 1ns, 2, 1).find("expired") == std::string::npos ||
       jog_stamp_error(-2ms, 2, 2).find("newer") == std::string::npos)
     return 7;
