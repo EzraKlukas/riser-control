@@ -92,7 +92,6 @@ class Console(W.QWidget):
         self.axis.addItem("bottom_motor")
         motion.addRow("Axis", self.axis)
         self.command_mode = W.QComboBox()
-        self.command_mode.addItems(["velocity", "position"])
         motion.addRow("Command interface", self.command_mode)
         self.motion_shape = W.QComboBox()
         self.velocity_shapes = ["jog", "ramp", "sine", "triangle", "CSV"]
@@ -180,6 +179,14 @@ class Console(W.QWidget):
             {
                 k.title(): lambda k=k: self.parameter(k)
                 for k in ["list", "describe", "get", "set"]
+            },
+        )
+        self.buttons(
+            system,
+            {
+                "Select pendulum": self.select_pendulum,
+                "Start balancing": lambda: self.pendulum_service("activate_pendulum"),
+                "Return to vertical": lambda: self.pendulum_service("return_to_vertical"),
             },
         )
         if self.host:
@@ -277,11 +284,13 @@ class Console(W.QWidget):
             if k.endswith("_motor_position")
         }
 
+        self.update_axes(description_changed=True)
+
     def feedback(self, msg):
         age = self.node.get_clock().now().nanoseconds * 1e-9 - (
             msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         )
-        self.last = time.monotonic() - (abs(age) if self.host else 0)
+        self.last = time.monotonic() - (abs(age) if self.host and not self.gazebo else 0)
         self.samples = {
             name: dict(zip(v.interface_names, v.values))
             for name, v in zip(msg.joint_names, msg.interface_values)
@@ -293,21 +302,24 @@ class Console(W.QWidget):
             for n in list(self.samples)
             if n.endswith("_excluded")
         }
+        self.update_axes()
+
+    def update_axes(self, description_changed=False):
         axes = {
-            name for name in self.samples
-            if not self.gazebo or f"{name}/velocity" in self.command_interfaces
-        }
-        if axes != {
-            self.axis.itemText(i) for i in range(self.axis.count())
-        }:
-            selected = self.axis.currentText()
-            with QtCore.QSignalBlocker(self.axis):
-                self.axis.clear()
-                self.axis.addItems(sorted(axes, key=lambda name: (name != "bottom_motor", name)))
-                if selected in axes:
-                    self.axis.setCurrentText(selected)
-            if self.axis.currentText() != selected:
+            key.rsplit("/", 1)[0] for key in self.command_interfaces
+            if key.endswith(("/position", "/velocity"))
+        } & self.samples.keys()
+        if axes == {self.axis.itemText(i) for i in range(self.axis.count())}:
+            if description_changed:
                 self.selection_changed()
+            return
+        selected = self.axis.currentText()
+        with QtCore.QSignalBlocker(self.axis):
+            self.axis.clear()
+            self.axis.addItems(sorted(axes, key=lambda name: (name != "bottom_motor", name)))
+            if selected in axes:
+                self.axis.setCurrentText(selected)
+        self.selection_changed()
 
     def tick(self):
         for _ in range(5):
@@ -439,6 +451,8 @@ class Console(W.QWidget):
 
     def profile_name(self):
         axis = self.axis.currentText()
+        if not axis or not self.command_mode.currentText():
+            return ""
         base = {
             "bottom_motor": "motor", "foot_plate_pitch": "angle",
             "backboard_pitch": "backboard", "ml_angle": "ml",
@@ -451,6 +465,16 @@ class Console(W.QWidget):
         self.pending_preview = None
         self.csv_status.setText("No CSV selected")
         self.speed_label.setText("Velocity (rad/s)" if self.is_angular() else "Velocity (m/s)")
+        selected_mode = self.command_mode.currentText()
+        axis = self.axis.currentText()
+        with QtCore.QSignalBlocker(self.command_mode):
+            self.command_mode.clear()
+            self.command_mode.addItems([
+                mode for mode in ("velocity", "position")
+                if f"{axis}/{mode}" in self.command_interfaces
+            ])
+            if self.command_mode.findText(selected_mode) >= 0:
+                self.command_mode.setCurrentText(selected_mode)
         shapes = ["CSV"] if self.command_mode.currentText() == "position" else self.velocity_shapes
         shape = self.motion_shape.currentText()
         with QtCore.QSignalBlocker(self.motion_shape):
@@ -496,6 +520,9 @@ class Console(W.QWidget):
 
     def poll_caps(self):
         name = self.profile_name()
+        if not name:
+            self.budget.setText("No motion interface selected")
+            return
         if name not in self.cap_clients:
             self.cap_clients[name] = self.node.create_client(
                 GetParameters, "/" + name + "/get_parameters"
@@ -666,6 +693,8 @@ class Console(W.QWidget):
         self.require_backend()
         axis = self.axis.currentText()
         name = self.profile_name()
+        if not name:
+            raise ValueError("Select a motion interface first")
         if name not in self.clients:
             self.clients[name] = self.node.create_client(Jog, "/" + name + "/jog")
         client = self.clients[name]
@@ -741,6 +770,8 @@ class Console(W.QWidget):
         )
 
     def shutdown_drive(self):
+        if self.axis.currentText() != "bottom_motor":
+            raise ValueError("Select bottom_motor for the ordered bottom shutdown")
         self.address()
         self.remote(
             ["bash", "src/riser_hardware/scripts/shutdown_bottom_motor.sh"]
@@ -778,6 +809,20 @@ class Console(W.QWidget):
             "unload": ["unload_controller", name],
         }
         self.run(["ros2", "control", *args[k]])
+
+    def select_pendulum(self):
+        self.controller.setText("inverted_pendulum")
+        self.param_node.setText("/inverted_pendulum")
+        self.param.setText("mode")
+
+    def pendulum_service(self, action):
+        self.require_backend()
+        service = f"/inverted_pendulum/{action}"
+        service_types = dict(self.node.get_service_names_and_types()).get(service, [])
+        if "std_srvs/srv/Trigger" not in service_types:
+            raise ValueError(f"Service unavailable: {service}")
+        self.run(["timeout", "8s", "ros2", "service", "call", service,
+                  "std_srvs/srv/Trigger", "{}"])
 
     def parameter(self, k):
         if k == "set":

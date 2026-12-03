@@ -83,13 +83,10 @@ def manager():
         raise ValueError("Stop the manager at its owning launch terminal")
     entry = argv[index + 1 : index + 3]
     args = argv[index + 3 :]
-    if entry not in (
-        ["riser_motion", "bottom_motor.launch.py"],
-        ["riser_bringup", "ethercat.launch.py"],
-    ) and not (
+    if entry != ["riser_bringup", "ethercat.launch.py"] and not (
         entry == ["riser_bringup", "control.launch.py"] and "backend:=ethercat" in args
     ):
-        raise ValueError("Only a G5 bench launch can be restarted here")
+        raise ValueError("Only a RISER EtherCAT launch can be restarted here")
     return (
         parent,
         int(proc.name),
@@ -167,6 +164,9 @@ def saved_controllers(node, package):
             "top_profile",
             "hip_profile",
             "torso_profile",
+            "angle_profile",
+            "angle_position_profile",
+            "ml_profile",
         ):
             continue
         dump = subprocess.run(

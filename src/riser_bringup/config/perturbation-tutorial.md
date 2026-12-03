@@ -39,7 +39,7 @@ config["ankle_wrench"]["ros__parameters"]["perturbation"].update(
 output.write_text(yaml.safe_dump(config))
 PY
 ros2 launch riser_bringup control.launch.py backend:=gazebo \
-  human:=true \
+  human:=true pendulum_mode:=backboard \
   controllers_file:="$trial_config" plot:=true wrench_input:=false
 ```
 
@@ -52,7 +52,7 @@ clock. Changing the file or its settings requires reconfiguring the controller.
 
 ## Start from the empty platform
 
-Wait for the platform to settle at its starting pose. In a sourced
+Run calibration and deactivate it before starting the trial. In a sourced
 terminal, tare the empty plates, spawn the participant, weigh it, and tare the
 standing wrench. Wait for each service to succeed before continuing. Spawn
 without the participant's optional ankle pulse to isolate the sensor perturbations.
@@ -64,10 +64,8 @@ ros2 service call /ankle_wrench/measure_mass std_srvs/srv/Trigger '{}'
 ros2 param get /ankle_wrench subject_mass_kg
 ros2 service call /ankle_wrench/tare std_srvs/srv/SetBool '{data: false}'
 
-ros2 run controller_manager spawner inverted_pendulum --inactive \
-  --param-file "$(ros2 pkg prefix --share riser_human_balance)/config/pendulum.yaml"
-ros2 control switch_controllers --strict \
-  --deactivate riser_position_controller --activate inverted_pendulum
+ros2 control switch_controllers --strict --activate inverted_pendulum
+ros2 service call /inverted_pendulum/activate_pendulum std_srvs/srv/Trigger '{}'
 ```
 
 ## Add the perturbations

@@ -24,56 +24,26 @@ In each additional terminal, source ROS and `install/setup.bash`.
 For the stock IgH G5 backend and laptop console, see the
 [G5 commissioning checklist](reports/g5-motion-bringup.md).
 
-## Bounded motion in Gazebo and on riserms
-
-From the sourced workspace on your laptop:
+## Launch Gazebo
 
 ```bash
 ros2 launch riser_bringup control.launch.py backend:=gazebo \
-  plot:=false plot_telemetry:=true wrench_input:=false
-# In a second sourced terminal on the same ROS_DOMAIN_ID, with the console's Qt environment active
+  enabled_axes:=hip,torso pendulum_mode:=ml \
+  wrench_input:=true plot:=false plot_telemetry:=true
 ros2 run riser_motion g5_console --local-gazebo
 ```
 
-Add `headless:=true` for server-only Gazebo. Startup loads the motion controllers
-inactive. Start with the [motion and calibration procedure](src/riser_motion/README.md#bounded-motion).
-It includes the GUI sequence, motion CSVs, trace names, an isolated Gazebo test,
-and inhibited startup on riserms.
-
-`--local-gazebo` is the only console argument needed. The launch selects the
-backend with `backend:=gazebo` and enables motion profiles by default. If the
-console reports `Local Gazebo mode requires a Gazebo robot description`, it has
-yet to recognize the Gazebo hardware plugin in `/robot_description`.
-`ros2 control` talks directly to `/controller_manager` services, which can
-respond even when the console has received a different description or none at all.
-
-Check the retained robot description from the same terminal as the console:
-
-```bash
-ros2 topic info /robot_description --verbose
-ros2 topic echo /robot_description std_msgs/msg/String --once --timeout 5 \
-  --qos-durability transient_local --qos-reliability reliable --field data \
-  | grep -F '<plugin>'
-```
-
-Expect one publisher from this launch and a hardware plugin line containing
-`riser_gazebo/AngularSystem`. If the description is missing, check that
-`robot_state_publisher` is still running and visible with the console's ROS
-discovery settings. If several publishers share the topic, run the Gazebo launch
-and console together on an unused `ROS_DOMAIN_ID`.
-
-For a kinematic preview with sliders, use
-`ros2 launch riser_bringup view.launch.py`. For controller experiments without
-physics, use `control.launch.py backend:=mock plot:=false`.
-The physical pitch and lateral slide states for TF are on
-`/riser/physical_joint_states`.
+Run the console in a second sourced terminal on the same ROS domain. Use
+`headless:=true` for server-only Gazebo. For calibration, balance services,
+motion profiles and real EtherCAT launch, see the
+[motion guide](src/riser_motion/README.md).
 
 ## Footplate-only simulated participant
 
 Start a fresh Gazebo session with the participant plugin available:
 
 ```bash
-ros2 launch riser_bringup control.launch.py backend:=gazebo human:=true \
+ros2 launch riser_bringup control.launch.py backend:=gazebo human:=true pendulum_mode:=footplate \
   plot_telemetry:=true plot:=false wrench_input:=false
 ros2 control switch_controllers --strict --activate calibration_controller
 ```
@@ -104,6 +74,7 @@ Then switch to the footplate velocity balance controller.
 ros2 run riser_human_balance spawn_participant --footplate-only
 ros2 control switch_controllers --strict \
   --deactivate angle_position_profile --activate inverted_pendulum
+ros2 service call /inverted_pendulum/activate_pendulum std_srvs/srv/Trigger '{}'
 gz topic -e -t /riser/human_balance
 ```
 
@@ -173,7 +144,7 @@ and scheduling. Reduced pitch inertia uses acceleration delayed by one physics
 step. Servo gains and travel bounds are provisional simulation parameters.
 See [CAD model derivation](reports/model.md) for the geometry and dynamics.
 
-The inverted-pendulum controller implements the backboard law. The real hardware launch uses the motion-inhibited G5 CSV profile by default.
+The pendulum supports footplate, backboard, and ML modes. Real hardware starts with G5 motion inhibited by default.
 
 ## Development
 

@@ -2,6 +2,7 @@
 
 import argparse
 import copy
+import signal
 import rclpy
 from ros_gz_interfaces.msg import Entity, EntityWrench
 from rclpy.node import Node
@@ -39,6 +40,9 @@ def main():
             QApplication, QDoubleSpinBox, QGridLayout, QLabel, QPushButton, QWidget,
         )
         from rclpy.executors import ExternalShutdownException
+
+        # Let rclpy shut down on SIGINT without raising KeyboardInterrupt in Qt.
+        signal.signal(signal.SIGINT, lambda *_: None)
 
     rclpy.init(args=ros_args)
     node = WrenchInput()

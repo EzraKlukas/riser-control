@@ -14,8 +14,9 @@ from launch.actions import (
     RegisterEventHandler,
     IncludeLaunchDescription,
     SetEnvironmentVariable,
+    Shutdown,
 )
-from launch.event_handlers import OnShutdown
+from launch.event_handlers import OnProcessExit, OnShutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -97,8 +98,15 @@ def setup(context):
                 pendulum["inverted_pendulum"]["ros__parameters"]
             )
         balance = config.setdefault("inverted_pendulum", {}).setdefault("ros__parameters", {})
-        if LaunchConfiguration("pendulum_mode").perform(context):
-            balance["mode"] = LaunchConfiguration("pendulum_mode").perform(context)
+        pendulum_mode = LaunchConfiguration("pendulum_mode").perform(context)
+        if pendulum_mode:
+            balance["mode"] = pendulum_mode
+        elif (
+            "foot_plate_pitch" not in available
+            and "ml_angle" in available
+            and balance.get("mode", "footplate") == "footplate"
+        ):
+            balance["mode"] = "ml"
         if balance.get("mode") == "ml":
             coordinates = Path(LaunchConfiguration("coordinates_file").perform(context))
             balance["height"] = yaml.safe_load(coordinates.read_text())["ml"]["anthropometry"]["participant_height_m"]
@@ -272,21 +280,30 @@ def setup(context):
         "--param-file",
         controllers,
     ]
-    actions.append(
-        Node(
-            package="controller_manager",
-            executable="spawner",
-            arguments=args,
-            output="screen",
-        )
+    active_spawner = Node(
+        package="controller_manager",
+        executable="spawner",
+        arguments=args,
+        output="screen",
     )
-
     if inactive:
-        actions.append(Node(
+        inactive_spawner = Node(
             package="controller_manager", executable="spawner",
             arguments=[*inactive, "--inactive", "--controller-manager-timeout", "120",
                        "--param-file", controllers], output="screen",
+        )
+
+        def after_active_spawn(event, context):
+            if context.is_shutdown:
+                return []
+            if event.returncode != 0:
+                return [Shutdown(reason="Controller startup failed. See the first spawner and Gazebo logs.")]
+            return [inactive_spawner]
+
+        actions.append(RegisterEventHandler(
+            OnProcessExit(target_action=active_spawner, on_exit=after_active_spawn)
         ))
+    actions.append(active_spawner)
 
     if plot:
         actions.append(Node(package="plotjuggler", executable="plotjuggler"))

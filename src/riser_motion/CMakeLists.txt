@@ -18,7 +18,7 @@ ament_target_dependencies(motion_controller controller_interface pluginlib realt
 pluginlib_export_plugin_description_file(controller_interface plugins.xml)
 install(TARGETS motion_controller LIBRARY DESTINATION lib)
 install(PROGRAMS scripts/g5_console scripts/g5_jog scripts/g5_trial scripts/g5_plot_trial scripts/g5_upload scripts/g5_rebuild DESTINATION lib/${PROJECT_NAME})
-install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 if(BUILD_TESTING)
   enable_testing()
   add_executable(jog_test test/jog_test.cpp)

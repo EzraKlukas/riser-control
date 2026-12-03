@@ -53,8 +53,8 @@ def check(axes):
                 [
                     "ros2",
                     "launch",
-                    "riser_motion",
-                    "bottom_motor.launch.py",
+                    "riser_bringup",
+                    "ethercat.launch.py",
                     "drive_backend:=mock",
                     "enabled_axes:=" + axes,
                     "commissioning_disabled:=0",
@@ -119,6 +119,8 @@ def check(axes):
                             )
                         )
                         window.axis.setCurrentText("bottom_motor")
+                        assert window.command_mode.count() == 1
+                        assert window.command_mode.currentText() == "velocity"
                         # Discover the service before sending a stamped request.
                         from riser_motion.srv import Jog
 

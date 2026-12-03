@@ -2,6 +2,7 @@
 
 | File | Purpose |
 | --- | --- |
+| `axes.yaml` | Real EtherCAT drive identities, enabled axes, travel, speed, and separation limits. |
 | `control_coordinates.json` | Public joint order, lateral mapping, operating limits, servo gains and physical-state publication rate. |
 | `controllers.yaml` | Controller types, interfaces, wrench geometry/transforms/gains and controller-manager update rate. |
 | `force_plate_wrench_calibration.yaml` | Factory calibration and transducer offsets for physical bridge signals; reference data, not a ROS parameter file. |
@@ -21,8 +22,7 @@ inactive and switch them explicitly.
 
 The [EtherCAT launch](../launch/ethercat.launch.py)
 generates the registration and parameters for `calibration_controller` from
-`axes.yaml` and loads it inactive. The motion bringup package declares the
-plugin as a runtime dependency.
+`axes.yaml` and loads it inactive. `riser_bringup` declares the plugin as a runtime dependency.
 
 The controller package must separately export its C++ class with
 `PLUGINLIB_EXPORT_CLASS`, describe it in `plugins.xml`, call
@@ -40,8 +40,8 @@ ros2 control list_controllers
 ```
 
 The last two commands require a running controller manager. See the
-[homing instructions](../../../README.md#actuator-homing-in-gazebo) for launch
-and strict controller-switch commands. The Gazebo adapter exports lower and
+[motion guide](../../riser_motion/README.md#calibrate-and-balance) for calibration
+and controller switches. The Gazebo adapter exports lower and
 upper limit-switch state interfaces for all four actuators.
 
 Model geometry, kinematics, rigid-body properties and reduced pitch dynamics live
@@ -57,14 +57,11 @@ Its inertial feedback uses acceleration delayed by one physics step. See
 
 ## Ankle wrench
 
-Gazebo bringup activates `ankle_wrench`, followed by
-`ankle_wrench_state_broadcaster`. Other backends do not yet provide force-plate
-states. The provider claims both plates' six wrench components, their
-`valid` flags, the common read time and footplate pitch. It exports the eight wrench fields and
-`subject_mass_kg` under `ankle_wrench/`.
-The consumer publishes all eight values on
-`/ankle_wrench_state_broadcaster/dynamic_joint_states` for ROS tools and PlotJuggler.
-It uses local topics to keep these diagnostic values separate from `/joint_states`.
+Gazebo uses both simulated force plates. EtherCAT uses the left plate through
+the ELM3604 when launched with `force_plates:=true`. Both use
+`RiserSystem/read_time` and export the combined states under `ankle_wrench/`.
+Use `/ankle_wrench_state_broadcaster/dynamic_joint_states` in Gazebo, or the
+25 Hz `/ankle_wrench_plot_broadcaster/dynamic_joint_states` when enabled.
 
 The output origin is the approximate ankle midpoint, at the foot-platform pitch
 pivot. Its **physical axes rotate with the foot platform**: X left, Y forward,
@@ -107,7 +104,7 @@ and `valid=0` at the ankle until the inputs recover.
 Updates use fixed storage without allocation, blocking I/O or logging; this does
 not guarantee scheduling latency or hard realtime execution.
 
-### Tare and weigh before an experiment
+### Tare and weigh
 
 With the inverted pendulum inactive, keep the footplate flat and the plates
 empty for the first call. For the second call, have the participant stand still
@@ -122,8 +119,8 @@ ros2 service call /ankle_wrench/tare std_srvs/srv/SetBool '{data: false}'
 ```
 
 Each service replies after averaging one second of valid hardware reads.
-Keep the simulation running during capture. Empty tare and weighing
-require measured pitch within 0.01 rad of flat. Weighing divides the magnitude
+Keep acquisition running during capture. Gazebo checks pitch within 0.01 rad
+of flat. The EtherCAT launch assumes the footplate is flat. Weighing divides the magnitude
 of the mean vertical force above the empty baseline by 9.81 m/s². It assumes
 the wrench transforms and gains preserve a calibrated vertical force.
 A standing tare uses the mean of the six pre-tare ankle components, so taring
@@ -131,20 +128,9 @@ twice replaces the bias without accumulating it. The empty reference and
 participant mass survive the standing tare. An empty tare or reconfiguration
 clears the previous mass. Zero means no measurement is available.
 
-After the platform settles at its starting pose, complete the procedure above.
-Load the experimental controller inactive and switch to it. The controller's angular velocity claims select the
-new mode automatically.
-
-```bash
-ros2 run controller_manager spawner inverted_pendulum --inactive
-ros2 control switch_controllers --strict \
-  --deactivate riser_position_controller --activate inverted_pendulum
-```
-
-On activation it takes one snapshot of `ankle_wrench/subject_mass_kg` for the
-model and claims the same provider's tared torques. The pendulum parameter
-`mass` defaults to zero (use the provider) and accepts a positive manual
-override for testing. Leave the tare and mass unchanged while the pendulum is active.
+The pendulum uses its positive `mass` parameter. Set it to the measured mass
+when using a participant. See the
+[motion and balance workflow](../../riser_motion/README.md#calibrate-and-balance).
 
 Stop/deactivate the broadcaster and any other consumers before deactivating,
 unloading or reconfiguring the provider. The manager also treats the general
