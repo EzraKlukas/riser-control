@@ -169,8 +169,8 @@ public:
                                         c.upper_pendulum_angle_rad);
 
       const double excess = theta - theta_b;
-      const double alpha =
-          std::clamp(std::abs(excess) / soft_limit_width, 0.0, 1.0);
+      const double alpha = std::abs(excess) / soft_limit_width;
+      // std::clamp(std::abs(excess) / soft_limit_width, 0.0, 1.0);
 
       // Attenuate user torque only when directed outward.
       const double torque_user =
