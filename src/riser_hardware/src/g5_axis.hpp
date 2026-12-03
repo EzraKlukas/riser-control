@@ -133,28 +133,29 @@ struct G5Axis {
         ++stats_.preop_cycles;
       stats_.was_operational = slave.operational;
     }
-    ready_ =
-        guard_.observe(feedback, dt, cycle_ns_ * 1e-9, speed_limit_, claimed_);
+    ready_ = guard_.observe(feedback, dt, cycle_ns_ * 1e-9, speed_limit_,
+                            !commissioning_disabled_);
     host_fault = guard_.reason();
   }
 
   void stage(uint8_t *data_, bool disabled, bool stopping, double speed_limit,
              double scale) {
-    if (claimed_ && !safe_velocity(command_, speed_limit, scale))
+    const double command = claimed_ ? command_ : 0.;
+    if (claimed_ && !safe_velocity(command, speed_limit, scale))
       guard_.trip();
     const bool enabled =
-        !disabled && !stopping && claimed_ && ready_ >= 1 && !guard_.fault();
+        !disabled && !stopping && ready_ >= 1 && !guard_.fault();
     const uint16_t word = disabled ? 0
                                    : control_word(EC_READ_U16(data_ + sw_),
                                                   enabled, guard_.fault());
-    if (command_ == 0)
+    if (command == 0)
       limit_blocked = false;
-    if ((command_ > 0 && forward_limit_ != 0) ||
-        (command_ < 0 && reverse_limit_ != 0))
+    if ((command > 0 && forward_limit_ != 0) ||
+        (command < 0 && reverse_limit_ != 0))
       limit_blocked = true;
     const int32_t target =
         enabled && ready_ == 2 && !limit_blocked
-            ? static_cast<int32_t>(std::llround(command_ * scale))
+            ? static_cast<int32_t>(std::llround(command * scale))
             : 0;
     EC_WRITE_U16(data_ + cw_, word);
     EC_WRITE_S32(data_ + target_, target);

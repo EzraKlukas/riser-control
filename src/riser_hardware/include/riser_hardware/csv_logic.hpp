@@ -62,7 +62,7 @@ public:
   unsigned reason() const { return fault_; }
   bool fault() const { return fault_; }
   double observe(const Feedback &f, double dt, double cycle, double max_speed,
-                 bool claimed = true) {
+                 bool expect_enable = true) {
     elapsed_ += dt;
     if (!std::isfinite(dt) || dt <= 0 || (seen_ && dt > 5 * cycle))
       trip(2);
@@ -75,9 +75,9 @@ public:
     const bool enabled = operation_enabled(f.status);
     // G5 reports mode 0 while servo operation is disabled (I576 A-1-5).
     const bool valid_mode = f.mode == 9 || (!enabled && f.mode == 0);
-    if ((claimed && enabled_ && !enabled) || (f.status & 0x006f) == 0x0007)
+    if ((expect_enable && enabled_ && !enabled) || (f.status & 0x006f) == 0x0007)
       trip(4);
-    enabled_ = claimed && enabled;
+    enabled_ = expect_enable && enabled;
     if (f.status & 8)
       trip(5);
     if (!std::isfinite(f.position) || !std::isfinite(f.velocity))

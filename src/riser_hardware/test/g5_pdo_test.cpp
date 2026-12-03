@@ -30,6 +30,11 @@ int main() {
       a.read(data, healthy, slave, domain, std::chrono::milliseconds(1), .001,
              1000000, false, 100, 100, 1);
     };
+    read();
+    a.stage(data, false, false, 1, 100);
+    if (a.ready_ != 2 || EC_READ_U16(data + a.cw_) != 15 ||
+        EC_READ_S32(data + a.target_) != 0)
+      return 6;
     a.claimed_ = true;
     for (uint32_t mask = 0; mask < 4; ++mask) {
       EC_WRITE_U32(data + a.dio_, mask | (1u << 26));
@@ -50,9 +55,22 @@ int main() {
           return 2;
       }
     }
+    a.claimed_ = false;
+    a.stage(data, false, false, 1, 100);
+    if (EC_READ_U16(data + a.cw_) != 15 || EC_READ_S32(data + a.target_) != 0)
+      return 7;
+    a.stage(data, false, true, 1, 100);
+    if (EC_READ_U16(data + a.cw_) != kShutdownWord ||
+        EC_READ_S32(data + a.target_) != 0)
+      return 8;
     a.stage(data, true, false, 1, 100);
     if (EC_READ_U16(data + a.cw_) || EC_READ_S32(data + a.target_))
       return 3;
+    EC_WRITE_U16(data + a.sw_, 0x23);
+    read();
+    if (a.host_fault != 4 || a.ready_ != 0)
+      return 9;
+    a.guard_.reset();
     EC_WRITE_U16(data + a.sw_, 8);
     EC_WRITE_U16(data + a.fault_offset, 0x2310);
     read();
