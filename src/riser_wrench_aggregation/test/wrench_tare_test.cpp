@@ -64,9 +64,10 @@ int main() {
   logic.begin_capture(Capture::Mass);
   CHECK(capture(loaded, 10.) == CaptureResult::Success);
   CHECK(std::abs(logic.subject_mass_kg() - 70.) < 1e-10);
-  auto matrices = logic.configuration().matrices;
-  matrices.left[0][0] = -1.;
-  CHECK(!logic.apply_matrices(matrices, true)); // The symmetric matrix is in use.
+  auto settings = logic.configuration();
+  settings.matrices.left[0][0] = -1.;
+  settings.left.gain = 2.;
+  CHECK(!logic.apply_configuration(settings, true)); // Shared matrix and gain.
   CHECK(zero(update(loaded, 11.01, 0.).output));
   CHECK(std::abs(logic.subject_mass_kg() - 70.) < 1e-10);
   logic.deactivate();
@@ -77,10 +78,10 @@ int main() {
   CHECK(logic.subject_mass_kg() == 0.);
   logic.begin_capture(Capture::Mass);
   CHECK(update(loaded, 13.01, 0.).capture == CaptureResult::Pending);
-  matrices.same = false;
-  CHECK(logic.apply_matrices(matrices, true));
+  settings.same_scaling = false;
+  CHECK(logic.apply_configuration(settings, true));
   CHECK(!logic.capture_active());
-  CHECK(update(empty, 13.02, 0.).output.wrench.force[0] == -empty.force[0]);
+  CHECK(update(empty, 13.02, 0.).output.wrench.force[0] == 2. * empty.force[0]);
   logic.begin_capture(Capture::Mass);
   CHECK(update(loaded, 13.03, 0.).capture == CaptureResult::NeedsEmptyTare);
 }

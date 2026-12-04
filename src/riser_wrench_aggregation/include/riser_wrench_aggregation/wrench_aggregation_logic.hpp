@@ -78,6 +78,14 @@ struct Configuration {
   bool same_scaling = true;
   bool custom_transformation = true;
   bool scaling = true;
+
+  double gain_for_plate(bool right_plate) const {
+    if (!scaling)
+      return 1.;
+    if (same_scaling)
+      return ankle_gain;
+    return right_plate ? right.gain : left.gain;
+  }
 };
 
 enum class Capture { None, EmptyTare, StandingTare, Mass };
@@ -131,22 +139,16 @@ public:
     return nullptr;
   }
 
-  const char *configure(const Parameters &parameters,
-                        PerturbationParameters perturbation = {}) {
-    if (active_)
-      return "Deactivate before configuring";
+  static const char *prepare(const Parameters &parameters, Configuration &next) {
     if (!finite_vector(parameters.left.ankle_to_origin, 3) ||
         !finite_vector(parameters.right.ankle_to_origin, 3))
       return "Each ankle-to-plate offset requires three finite values";
-    Configuration next;
     if (const auto *error = prepare_matrices(parameters, next.matrices))
       return error;
     if (!std::isfinite(parameters.left.gain) ||
         !std::isfinite(parameters.right.gain) ||
         !std::isfinite(parameters.ankle_gain))
       return "Wrench gains must be finite";
-    if (const auto *error = perturbation_.configure(std::move(perturbation)))
-      return error;
     std::copy_n(parameters.left.ankle_to_origin.begin(), 3,
                 next.left.ankle_to_origin.begin());
     std::copy_n(parameters.right.ankle_to_origin.begin(), 3,
@@ -157,7 +159,28 @@ public:
     next.same_scaling = parameters.same_scaling;
     next.custom_transformation = parameters.custom_transformation;
     next.scaling = parameters.scaling;
+    return nullptr;
+  }
+
+  const char *configure(const Parameters &parameters,
+                        PerturbationParameters perturbation = {}) {
+    Configuration next;
+    PerturbationConfiguration next_perturbation;
+    if (const auto *error = prepare(parameters, next))
+      return error;
+    if (const auto *error =
+            TorquePerturbation::prepare(std::move(perturbation), next_perturbation))
+      return error;
+    return configure(next, next_perturbation);
+  }
+
+  const char *configure(const Configuration &next,
+                        PerturbationConfiguration &next_perturbation) {
+    if (active_)
+      return "Deactivate before configuring";
     configuration_ = next;
+    perturbation_.apply(next_perturbation);
+    perturbation_.reset();
     clear_tare();
     configured_ = true;
     return nullptr;
@@ -165,12 +188,18 @@ public:
 
   const Configuration &configuration() const { return configuration_; }
 
-  bool apply_matrices(const MatrixConfiguration &next, bool right_enabled) {
-    const auto &current = configuration_.matrices;
-    const bool changed = next.for_plate(false) != current.for_plate(false) ||
-                         (right_enabled &&
-                          next.for_plate(true) != current.for_plate(true));
-    configuration_.matrices = next;
+  bool apply_configuration(const Configuration &next, bool right_enabled) {
+    const auto &current = configuration_;
+    const auto plate_changed = [&](bool right) {
+      return next.matrices.for_plate(right) != current.matrices.for_plate(right) ||
+             next.gain_for_plate(right) != current.gain_for_plate(right) ||
+             (right ? next.right.ankle_to_origin != current.right.ankle_to_origin
+                    : next.left.ankle_to_origin != current.left.ankle_to_origin);
+    };
+    const bool changed =
+        next.custom_transformation != current.custom_transformation ||
+        plate_changed(false) || (right_enabled && plate_changed(true));
+    configuration_ = next;
     if (!changed)
       return false;
     clear_tare();
@@ -178,6 +207,12 @@ public:
     capture_ = {};
     return cancelled;
   }
+
+  void apply_perturbation(PerturbationConfiguration &next) {
+    perturbation_.apply(next);
+  }
+  bool csv_configured() const { return perturbation_.csv_configured(); }
+  bool multisine_configured() const { return perturbation_.multisine_configured(); }
 
   const char *validate_inputs(const Inputs &inputs, double time_s) const {
     if (!configured_)
@@ -353,14 +388,8 @@ private:
           right, configuration_.matrices.for_plate(true));
     }
     if (configuration_.scaling) {
-      const double left_gain = configuration_.same_scaling
-                                   ? configuration_.ankle_gain
-                                   : configuration_.left.gain;
-      const double right_gain = configuration_.same_scaling
-                                    ? configuration_.ankle_gain
-                                    : configuration_.right.gain;
-      wrench_transform::apply_gain(left, left_gain);
-      wrench_transform::apply_gain(right, right_gain);
+      wrench_transform::apply_gain(left, configuration_.gain_for_plate(false));
+      wrench_transform::apply_gain(right, configuration_.gain_for_plate(true));
     }
 
     WrenchSample output;

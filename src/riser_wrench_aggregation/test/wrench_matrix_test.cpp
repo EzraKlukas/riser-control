@@ -30,9 +30,10 @@ int main(int argc, char **argv) {
   controller.assign_interfaces({}, std::move(states));
   const auto outputs = controller.on_export_state_interfaces_list();
   const auto torque_x = [&] { return outputs[3]->get_optional().value_or(NAN); };
+  std::int64_t stamp_ns = 1000000000;
   const auto tick = [&] {
     return controller.update_and_write_commands(
-        rclcpp::Time(1000000000), rclcpp::Duration::from_seconds(.001));
+        rclcpp::Time(stamp_ns), rclcpp::Duration::from_seconds(.001));
   };
   if (controller.on_activate(lifecycle) != Callback::SUCCESS ||
       tick() != Result::OK || torque_x() != 2.)
@@ -58,9 +59,74 @@ int main(int argc, char **argv) {
       return 5;
   }
   if (!node->set_parameter(rclcpp::Parameter("matrix_transformation", false)).successful ||
-      tick() != Result::OK || torque_x() != 2. ||
-      node->set_parameter(rclcpp::Parameter("ankle_wrench_gain", 2.)).successful)
+      tick() != Result::OK || torque_x() != 2.)
     return 6;
+
+  if (!node->set_parameters_atomically({
+          rclcpp::Parameter("left_wrench_gain", 3.),
+          rclcpp::Parameter("right_wrench_gain", 4.),
+          rclcpp::Parameter("same_scaling", false),
+      }).successful || torque_x() != 2. || tick() != Result::OK || torque_x() != 6.)
+    return 7;
+  if (!node->set_parameters_atomically({
+          rclcpp::Parameter("ankle_wrench_gain", 2.),
+          rclcpp::Parameter("same_scaling", true),
+          rclcpp::Parameter("custom_transformation", false),
+      }).successful || tick() != Result::OK || torque_x() != 4.)
+    return 7;
+  values[1] = 1.;
+  if (!node->set_parameters_atomically({
+          rclcpp::Parameter("scaling", false),
+          rclcpp::Parameter("ankle_to_left_plate_origin", std::vector<double>{0., 0., 1.}),
+          rclcpp::Parameter("ankle_to_right_plate_origin", std::vector<double>{0., 0., 1.}),
+      }).successful || tick() != Result::OK || torque_x() != 1.)
+    return 8;
+  values[1] = 0.;
+  for (const auto &hardware : {
+           rclcpp::Parameter("right_plate_enabled", true),
+           rclcpp::Parameter("fixed_flat_footplate", false),
+           rclcpp::Parameter("read_time_interface", "other/read_time")}) {
+    if (node->set_parameter(hardware).successful)
+      return 8;
+  }
+
+  if (argc != 2 ||
+      !node->set_parameters_atomically({
+          rclcpp::Parameter("perturbation.csv_path", argv[1]),
+          rclcpp::Parameter("perturbation.csv_sample_period_s", .25),
+          rclcpp::Parameter("perturbation.multisine_peak_nm", 5.),
+          rclcpp::Parameter("perturbation.multisine_low_hz", .3),
+          rclcpp::Parameter("perturbation.multisine_high_hz", 3.),
+      }).successful || tick() != Result::OK ||
+      node->set_parameter(rclcpp::Parameter("perturbation.multisine_high_hz", .1)).successful ||
+      node->set_parameter(rclcpp::Parameter("perturbation.csv_path", std::string(argv[1]) + ".missing")).successful)
+    return 9;
+  auto client_node = std::make_shared<rclcpp::Node>("wrench_matrix_test_client");
+  auto play = client_node->create_client<std_srvs::srv::Trigger>(
+      "/wrench_matrix_test/play_perturbation");
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(client_node);
+  executor.add_node(node->get_node_base_interface());
+  const auto start_csv = [&] {
+    if (!play->wait_for_service(std::chrono::seconds(2)))
+      return false;
+    auto request = play->async_send_request(
+        std::make_shared<std_srvs::srv::Trigger::Request>());
+    return executor.spin_until_future_complete(request, std::chrono::seconds(2)) ==
+               rclcpp::FutureReturnCode::SUCCESS &&
+           request.get()->success;
+  };
+  if (!start_csv() || tick() != Result::OK || torque_x() != 2.)
+    return 10;
+  stamp_ns += 125000000;
+  if (tick() != Result::OK || torque_x() != 6. ||
+      !node->set_parameter(rclcpp::Parameter("ankle_wrench_gain", 3.)).successful)
+    return 10;
+  stamp_ns += 125000000;
+  if (tick() != Result::OK || torque_x() != 10. ||
+      !node->set_parameter(rclcpp::Parameter("perturbation.csv_sample_period_s", .5)).successful ||
+      tick() != Result::OK || torque_x() != 2. || !start_csv())
+    return 10;
   controller.on_deactivate(lifecycle);
   controller.release_interfaces();
   rclcpp::shutdown();

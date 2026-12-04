@@ -31,7 +31,10 @@ if(BUILD_TESTING)
   target_compile_features(wrench_matrix_test PRIVATE cxx_std_17)
   target_link_libraries(wrench_matrix_test wrench_aggregation_controller)
   ament_target_dependencies(wrench_matrix_test controller_interface hardware_interface rclcpp)
-  add_test(NAME wrench_matrix COMMAND wrench_matrix_test)
+  file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/live_perturbation.csv"
+    CONTENT "0\n8\n0\n")
+  add_test(NAME wrench_matrix COMMAND wrench_matrix_test
+    "${CMAKE_CURRENT_BINARY_DIR}/live_perturbation.csv")
   add_executable(wrench_tare_test test/wrench_tare_test.cpp)
   target_include_directories(wrench_tare_test PRIVATE include)
   target_compile_features(wrench_tare_test PRIVATE cxx_std_17)

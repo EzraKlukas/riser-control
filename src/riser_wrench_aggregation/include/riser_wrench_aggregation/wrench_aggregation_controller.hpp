@@ -5,6 +5,7 @@
 #include <atomic>
 #include <controller_interface/chainable_controller_interface.hpp>
 #include <functional>
+#include <memory>
 #include <std_srvs/srv/set_bool.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include <string>
@@ -47,6 +48,18 @@ public:
                             const rclcpp::Duration &period) override;
 
 private:
+  struct LoadedCsv {
+    std::string path;
+    std::shared_ptr<const std::vector<double>> samples;
+  };
+  struct LiveConfiguration {
+    logic::Configuration wrench;
+    logic::PerturbationConfiguration perturbation;
+    std::shared_ptr<const LoadedCsv> loaded_csv;
+  };
+  const char *prepare_configuration(
+      LiveConfiguration &, const std::vector<rclcpp::Parameter> &changes = {});
+
   struct PlateInterfaces {
     std::array<hardware_interface::LoanedStateInterface *, PlateInterfaceNames.size()> handles{};
   };
@@ -91,14 +104,16 @@ private:
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr
       parameter_guard_;
   rclcpp::node_interfaces::PostSetParametersCallbackHandle::SharedPtr
-      publish_matrix_parameters_;
+      publish_parameters_;
   // Executor and update own separate slots and swap through the middle slot.
-  static constexpr unsigned PendingMatrices = 4;
+  static constexpr unsigned Pending = 4;
   static_assert(std::atomic<unsigned>::is_always_lock_free);
-  std::array<logic::MatrixConfiguration, 3> matrix_configurations_;
-  logic::MatrixConfiguration matrix_candidate_;
-  std::atomic<unsigned> matrix_middle_slot_{1};
-  unsigned matrix_write_slot_ = 2, matrix_read_slot_ = 0;
-  bool publish_matrix_candidate_ = false;
+  std::array<LiveConfiguration, 3> configurations_;
+  LiveConfiguration candidate_;
+  std::atomic<unsigned> middle_slot_{1};
+  unsigned write_slot_ = 2, read_slot_ = 0;
+  bool publish_candidate_ = false;
+  // Loaded and accessed off the update thread.
+  std::shared_ptr<const LoadedCsv> cached_csv_;
 };
 } // namespace riser_wrench_aggregation

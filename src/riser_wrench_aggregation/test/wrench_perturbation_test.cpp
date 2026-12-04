@@ -64,4 +64,15 @@ int main() {
   const double noise_nm = noise.update(10.25, true, false);
   const double combined_nm = combined.update(10.25, true, false);
   CHECK(std::abs(combined_nm - noise_nm - 8.) < 1e-12);
+
+  PerturbationConfiguration next;
+  setup.multisine_peak_nm *= 2.;
+  CHECK(!TorquePerturbation::prepare(setup, next));
+  noise.apply(next);
+  CHECK(std::abs(noise.update(10.25, true, false) - 2. * noise_nm) < 1e-12);
+  setup.multisine_low_hz = .3;
+  CHECK(!TorquePerturbation::prepare(setup, next));
+  noise.apply(next);
+  CHECK(noise.update(10.25, true, false) == 0.);
+  CHECK(noise.update(10.3, true, false) != 0.);
 }

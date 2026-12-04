@@ -132,12 +132,17 @@ The pendulum uses its positive `mass` parameter. Set it to the measured mass
 when using a participant. See the
 [motion and balance workflow](../../riser_motion/README.md#calibrate-and-balance).
 
-The three wrench transformation matrices, `same_transformation` and
-`matrix_transformation` can change while `ankle_wrench` is active. Each
-matrix takes nine finite, row-major doubles. The update takes effect at the
-next wrench cycle. An effective matrix change cancels a capture in progress
-and clears the old tare and measured mass. Repeat tare and weighing in the
-new frame before using that reference in a trial.
+While `ankle_wrench` is active, you can edit the transform matrices and
+selection flags, shared or per-plate gains, ankle-to-plate offsets, and
+perturbation settings. Each matrix takes nine finite, row-major doubles.
+Validated settings take effect together at the next wrench update. An
+effective transform, gain, or offset change cancels a capture and clears
+the previous tare and measured mass. Repeat tare and weighing before
+using that reference in a trial.
+
+`right_plate_enabled`, `read_time_interface` and `fixed_flat_footplate` need
+reconfiguration because they select state interfaces. `subject_mass_kg`
+is a measurement from the weighing service.
 
 Stop/deactivate the broadcaster and any other consumers before deactivating,
 unloading or reconfiguring the provider. The manager also treats the general

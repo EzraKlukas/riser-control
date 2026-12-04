@@ -46,9 +46,12 @@ ros2 launch riser_bringup control.launch.py backend:=gazebo \
 For a headless trial use `headless:=true plot:=false plot_telemetry:=true`.
 The CSV format is one finite torque in N m per line, without a header or time
 column. Use an absolute path, specify the interval in `csv_sample_period_s`,
-and put zero on both the first and last lines. The controller validates and
-loads the file at configuration, then interpolates the samples against its read
-clock. Changing the file or its settings requires reconfiguring the controller.
+and put zero on both the first and last lines. The controller loads and
+validates the file outside the update loop, then interpolates it against
+its read clock. Change the path, interval, or multisine settings through
+`/ankle_wrench` parameters while the controller is active. Setting the CSV
+path again reloads it. Replacing the CSV or changing its interval ends the
+current playback. Call `play_perturbation` to start the updated file.
 
 ## Start from the empty platform
 

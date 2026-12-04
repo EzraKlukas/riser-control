@@ -15,26 +15,16 @@ constexpr auto FootPitch = "foot_plate_pitch/position";
 constexpr auto SubjectMass = "subject_mass_kg";
 constexpr auto TorqueBefore = "torque.x_before_perturbation";
 static_assert(std::atomic<double>::is_always_lock_free);
-const std::vector<std::string> MatrixParameters{
+constexpr auto CsvPath = "perturbation.csv_path";
+const std::vector<std::string> LiveParameters{
+    "ankle_to_left_plate_origin", "ankle_to_right_plate_origin",
+    "left_wrench_gain", "right_wrench_gain", "ankle_wrench_gain",
+    "scaling", "same_scaling", "custom_transformation",
     "left_wrench_transformation", "right_wrench_transformation",
     "symmetric_wrench_transformation", "same_transformation",
-    "matrix_transformation"};
-
-void read_matrix_parameters(
-    logic::Parameters &parameters, std::vector<rclcpp::Parameter> values,
-    const std::vector<rclcpp::Parameter> &changes = {}) {
-  for (const auto &change : changes) {
-    const auto found = std::find(MatrixParameters.begin(), MatrixParameters.end(),
-                                 change.get_name());
-    if (found != MatrixParameters.end())
-      values[found - MatrixParameters.begin()] = change;
-  }
-  parameters.left.linear_transform = values[0].as_double_array();
-  parameters.right.linear_transform = values[1].as_double_array();
-  parameters.symmetric_transform = values[2].as_double_array();
-  parameters.same_transformation = values[3].as_bool();
-  parameters.matrix_transformation = values[4].as_bool();
-}
+    "matrix_transformation", "perturbation.multisine_peak_nm",
+    "perturbation.multisine_low_hz", "perturbation.multisine_high_hz",
+    "perturbation.csv_sample_period_s", CsvPath};
 
 std::vector<double> load_csv(const std::string &path) {
   if (path.empty())
@@ -64,6 +54,65 @@ std::vector<double> load_csv(const std::string &path) {
   return samples;
 }
 } // namespace
+
+const char *WrenchAggregationController::prepare_configuration(
+    LiveConfiguration &next, const std::vector<rclcpp::Parameter> &changes) {
+  auto values = get_node()->get_parameters(LiveParameters);
+  for (const auto &change : changes) {
+    const auto found = std::find(LiveParameters.begin(), LiveParameters.end(),
+                                 change.get_name());
+    if (found != LiveParameters.end())
+      values[found - LiveParameters.begin()] = change;
+  }
+  const auto read = [&](const char *name) -> const rclcpp::Parameter & {
+    const auto found = std::find(LiveParameters.begin(), LiveParameters.end(), name);
+    return values.at(found - LiveParameters.begin());
+  };
+  logic::Parameters parameters;
+  parameters.left.ankle_to_origin =
+      read("ankle_to_left_plate_origin").as_double_array();
+  parameters.right.ankle_to_origin =
+      read("ankle_to_right_plate_origin").as_double_array();
+  parameters.left.gain = read("left_wrench_gain").as_double();
+  parameters.right.gain = read("right_wrench_gain").as_double();
+  parameters.ankle_gain = read("ankle_wrench_gain").as_double();
+  parameters.scaling = read("scaling").as_bool();
+  parameters.same_scaling = read("same_scaling").as_bool();
+  parameters.custom_transformation = read("custom_transformation").as_bool();
+  parameters.left.linear_transform =
+      read("left_wrench_transformation").as_double_array();
+  parameters.right.linear_transform =
+      read("right_wrench_transformation").as_double_array();
+  parameters.symmetric_transform =
+      read("symmetric_wrench_transformation").as_double_array();
+  parameters.same_transformation = read("same_transformation").as_bool();
+  parameters.matrix_transformation = read("matrix_transformation").as_bool();
+  if (const auto *error = logic::WrenchAggregationLogic::prepare(parameters, next.wrench))
+    return error;
+
+  logic::PerturbationParameters perturbation;
+  perturbation.multisine_peak_nm = read("perturbation.multisine_peak_nm").as_double();
+  perturbation.multisine_low_hz = read("perturbation.multisine_low_hz").as_double();
+  perturbation.multisine_high_hz = read("perturbation.multisine_high_hz").as_double();
+  perturbation.csv_sample_period_s =
+      read("perturbation.csv_sample_period_s").as_double();
+  const auto &path = read(CsvPath).as_string();
+  next.loaded_csv = std::atomic_load(&cached_csv_);
+  const bool reload = changes.empty() ||
+                      std::any_of(changes.begin(), changes.end(),
+                                  [](const auto &change) {
+                                    return change.get_name() == CsvPath;
+                                  });
+  if (path.empty()) {
+    next.loaded_csv.reset();
+  } else if (reload || !next.loaded_csv || next.loaded_csv->path != path) {
+    next.loaded_csv = std::make_shared<const LoadedCsv>(LoadedCsv{
+        path, std::make_shared<const std::vector<double>>(load_csv(path))});
+  }
+  return logic::TorquePerturbation::prepare(
+      perturbation, next.perturbation,
+      next.loaded_csv ? next.loaded_csv->samples : nullptr);
+}
 
 controller_interface::InterfaceConfiguration
 WrenchAggregationController::state_interface_configuration() const {
@@ -133,7 +182,7 @@ Callback WrenchAggregationController::on_init() {
                  perturbation.multisine_high_hz);
     auto_declare("perturbation.csv_sample_period_s",
                  perturbation.csv_sample_period_s);
-    auto_declare("perturbation.csv_path", std::string{});
+    auto_declare(CsvPath, std::string{});
     const auto node = get_node();
     rcl_interfaces::msg::ParameterDescriptor mass_descriptor;
     mass_descriptor.description =
@@ -142,7 +191,7 @@ Callback WrenchAggregationController::on_init() {
     parameter_guard_ = node->add_on_set_parameters_callback(
         [this](const std::vector<rclcpp::Parameter> &parameters) {
           rcl_interfaces::msg::SetParametersResult result;
-          publish_matrix_candidate_ = false;
+          publish_candidate_ = false;
           for (const auto &parameter : parameters) {
             if (parameter.get_name() == SubjectMass) {
               if (parameter.get_type() ==
@@ -150,39 +199,38 @@ Callback WrenchAggregationController::on_init() {
                   parameter.as_double() == measured_mass_kg_.load())
                 continue;
               result.reason = "Use measure_mass to update the measured mass";
-            } else if (std::find(MatrixParameters.begin(), MatrixParameters.end(),
-                                 parameter.get_name()) != MatrixParameters.end()) {
-              publish_matrix_candidate_ = true;
+            } else if (std::find(LiveParameters.begin(), LiveParameters.end(),
+                                 parameter.get_name()) != LiveParameters.end()) {
+              publish_candidate_ = true;
               continue;
             } else if (active_.load()) {
-              result.reason =
-                  "Deactivate and reconfigure before editing parameters";
+              result.reason = "Deactivate and reconfigure before editing " +
+                              parameter.get_name();
             } else {
               continue;
             }
             return result;
           }
-          if (publish_matrix_candidate_) {
-            logic::Parameters settings;
-            read_matrix_parameters(settings,
-                                   get_node()->get_parameters(MatrixParameters),
-                                   parameters);
-            if (const auto *error =
-                    logic::WrenchAggregationLogic::prepare_matrices(
-                        settings, matrix_candidate_)) {
-              result.reason = error;
+          if (publish_candidate_) {
+            try {
+              if (const auto *error = prepare_configuration(candidate_, parameters)) {
+                result.reason = error;
+                return result;
+              }
+            } catch (const std::exception &error) {
+              result.reason = error.what();
               return result;
             }
           }
           result.successful = true;
           return result;
         });
-    publish_matrix_parameters_ = node->add_post_set_parameters_callback(
+    publish_parameters_ = node->add_post_set_parameters_callback(
         [this](const std::vector<rclcpp::Parameter> &) {
-          if (publish_matrix_candidate_) {
-            matrix_configurations_[matrix_write_slot_] = matrix_candidate_;
-            matrix_write_slot_ = matrix_middle_slot_.exchange(
-                matrix_write_slot_ | PendingMatrices) & ~PendingMatrices;
+          if (publish_candidate_) {
+            std::atomic_store(&cached_csv_, candidate_.loaded_csv);
+            configurations_[write_slot_] = std::move(candidate_);
+            write_slot_ = middle_slot_.exchange(write_slot_ | Pending) & ~Pending;
           }
         });
     using Tare = std_srvs::srv::SetBool;
@@ -191,7 +239,7 @@ Callback WrenchAggregationController::on_init() {
         "~/play_perturbation", [this](const Mass::Request::SharedPtr,
                                       Mass::Response::SharedPtr response) {
           if (!active_.load() || !csv_configured_.load()) {
-            response->message = "Activate the controller with a configured CSV";
+            response->message = "The active controller needs a configured CSV";
             return;
           }
           auto idle = Playback::Idle;
@@ -207,7 +255,7 @@ Callback WrenchAggregationController::on_init() {
           if (!active_.load() ||
               (request->data && !multisine_configured_.load())) {
             response->message =
-                "Activate the controller with a nonzero multisine peak";
+                "The active controller needs a nonzero multisine peak";
             return;
           }
           multisine_enabled_.store(request->data);
@@ -302,7 +350,7 @@ void WrenchAggregationController::respond_to_capture() {
     message = "No measurable load above the empty-plate baseline";
     break;
   case CaptureResult::Cancelled:
-    message = "Capture interrupted by deactivation or a matrix change";
+    message = "Capture interrupted by deactivation or a wrench settings change";
     break;
   }
   auto reply = std::move(capture_reply_);
@@ -313,37 +361,15 @@ void WrenchAggregationController::respond_to_capture() {
 Callback
 WrenchAggregationController::on_configure(const rclcpp_lifecycle::State &) {
   try {
-    logic::Parameters parameters;
     const auto node = get_node();
-    parameters.left.ankle_to_origin =
-        node->get_parameter("ankle_to_left_plate_origin").as_double_array();
-    parameters.right.ankle_to_origin =
-        node->get_parameter("ankle_to_right_plate_origin").as_double_array();
-    read_matrix_parameters(parameters, node->get_parameters(MatrixParameters));
-    parameters.left.gain = node->get_parameter("left_wrench_gain").as_double();
-    parameters.right.gain =
-        node->get_parameter("right_wrench_gain").as_double();
-    parameters.ankle_gain =
-        node->get_parameter("ankle_wrench_gain").as_double();
-    parameters.same_scaling = node->get_parameter("same_scaling").as_bool();
-    parameters.custom_transformation =
-        node->get_parameter("custom_transformation").as_bool();
-    parameters.scaling = node->get_parameter("scaling").as_bool();
-    logic::PerturbationParameters perturbation;
-    perturbation.multisine_peak_nm =
-        node->get_parameter("perturbation.multisine_peak_nm").as_double();
-    perturbation.multisine_low_hz =
-        node->get_parameter("perturbation.multisine_low_hz").as_double();
-    perturbation.multisine_high_hz =
-        node->get_parameter("perturbation.multisine_high_hz").as_double();
-    perturbation.csv_sample_period_s =
-        node->get_parameter("perturbation.csv_sample_period_s").as_double();
-    perturbation.csv =
-        load_csv(node->get_parameter("perturbation.csv_path").as_string());
-    const bool csv_configured = !perturbation.csv.empty();
-    const bool multisine_configured = perturbation.multisine_peak_nm > 0.;
-    if (const auto *error =
-            logic_.configure(parameters, std::move(perturbation))) {
+    // Read fresh startup settings in place of any earlier inactive snapshot.
+    middle_slot_.fetch_and(~Pending);
+    LiveConfiguration next;
+    if (const auto *error = prepare_configuration(next)) {
+      RCLCPP_ERROR(node->get_logger(), "%s", error);
+      return Callback::ERROR;
+    }
+    if (const auto *error = logic_.configure(next.wrench, next.perturbation)) {
       RCLCPP_ERROR(node->get_logger(), "%s", error);
       return Callback::ERROR;
     }
@@ -351,8 +377,9 @@ WrenchAggregationController::on_configure(const rclcpp_lifecycle::State &) {
     fixed_flat_footplate_ = node->get_parameter("fixed_flat_footplate").as_bool();
     read_time_interface_name_ =
         node->get_parameter("read_time_interface").as_string();
-    csv_configured_.store(csv_configured);
-    multisine_configured_.store(multisine_configured);
+    std::atomic_store(&cached_csv_, next.loaded_csv);
+    csv_configured_.store(logic_.csv_configured());
+    multisine_configured_.store(logic_.multisine_configured());
     logic_.register_introspection(
         [this](const char *name, const double *value) {
           REGISTER_ROS2_CONTROL_INTROSPECTION(name, value)
@@ -491,11 +518,14 @@ Return WrenchAggregationController::update_reference_from_subscribers(
 
 Return WrenchAggregationController::update_and_write_commands(
     const rclcpp::Time &time, const rclcpp::Duration &) {
-  if (matrix_middle_slot_.load() & PendingMatrices) {
-    matrix_read_slot_ =
-        matrix_middle_slot_.exchange(matrix_read_slot_) & ~PendingMatrices;
-    const bool cancelled = logic_.apply_matrices(
-        matrix_configurations_[matrix_read_slot_], plate_count_ == 2);
+  if (middle_slot_.load() & Pending) {
+    read_slot_ = middle_slot_.exchange(read_slot_) & ~Pending;
+    auto &next = configurations_[read_slot_];
+    const bool cancelled =
+        logic_.apply_configuration(next.wrench, plate_count_ == 2);
+    logic_.apply_perturbation(next.perturbation);
+    csv_configured_.store(logic_.csv_configured());
+    multisine_configured_.store(logic_.multisine_configured());
     subject_mass_state_ = logic_.subject_mass_kg();
     measured_mass_kg_.store(subject_mass_state_);
     if (cancelled)
