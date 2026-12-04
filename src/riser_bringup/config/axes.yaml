@@ -7,7 +7,7 @@ max_velocity_m_s: 0.15
 footplate_rate_multiplier: 1.0
 max_travel_m: 0.180
 max_acceleration_m_s2: 0.5
-calibration_speed_m_s: 0.10
+calibration_speed_m_s: 0.075
 # Measured full switch-to-switch stroke on both lateral axes.
 lateral_calibration_switch_span_m: 0.56
 # Set a verified positive separation limit to enable calibrated real ML.
