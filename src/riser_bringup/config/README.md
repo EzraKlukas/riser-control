@@ -132,6 +132,13 @@ The pendulum uses its positive `mass` parameter. Set it to the measured mass
 when using a participant. See the
 [motion and balance workflow](../../riser_motion/README.md#calibrate-and-balance).
 
+The three wrench transformation matrices, `same_transformation` and
+`matrix_transformation` can change while `ankle_wrench` is active. Each
+matrix takes nine finite, row-major doubles. The update takes effect at the
+next wrench cycle. An effective matrix change cancels a capture in progress
+and clears the old tare and measured mass. Repeat tare and weighing in the
+new frame before using that reference in a trial.
+
 Stop/deactivate the broadcaster and any other consumers before deactivating,
 unloading or reconfiguring the provider. The manager also treats the general
 `joint_state_broadcaster` (which selects all states) as a dependent consumer,

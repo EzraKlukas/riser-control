@@ -54,18 +54,29 @@ struct Parameters {
 
 struct PlateConfiguration {
   Vector3 ankle_to_origin{};
-  Matrix3 linear_transform = wrench_transform::Identity;
   double gain = 1.;
+};
+
+struct MatrixConfiguration {
+  Matrix3 left = wrench_transform::Identity, right = wrench_transform::Identity;
+  Matrix3 symmetric = wrench_transform::Identity;
+  bool same = true, enabled = true;
+
+  const Matrix3 &for_plate(bool right_plate) const {
+    if (!enabled)
+      return wrench_transform::Identity;
+    if (same)
+      return symmetric;
+    return right_plate ? right : left;
+  }
 };
 
 struct Configuration {
   PlateConfiguration left, right;
-  Matrix3 symmetric_transform = wrench_transform::Identity;
+  MatrixConfiguration matrices;
   double ankle_gain = 1.;
-  bool same_transformation = true;
   bool same_scaling = true;
   bool custom_transformation = true;
-  bool matrix_transformation = true;
   bool scaling = true;
 };
 
@@ -107,6 +118,19 @@ inline Matrix3 matrix_from_values(const std::vector<double> &values) {
 
 class WrenchAggregationLogic {
 public:
+  static const char *prepare_matrices(const Parameters &parameters,
+                                      MatrixConfiguration &next) {
+    if (!finite_vector(parameters.left.linear_transform, 9) ||
+        !finite_vector(parameters.right.linear_transform, 9) ||
+        !finite_vector(parameters.symmetric_transform, 9))
+      return "Each row-major transformation requires nine finite values";
+    next = {matrix_from_values(parameters.left.linear_transform),
+            matrix_from_values(parameters.right.linear_transform),
+            matrix_from_values(parameters.symmetric_transform),
+            parameters.same_transformation, parameters.matrix_transformation};
+    return nullptr;
+  }
+
   const char *configure(const Parameters &parameters,
                         PerturbationParameters perturbation = {}) {
     if (active_)
@@ -114,45 +138,46 @@ public:
     if (!finite_vector(parameters.left.ankle_to_origin, 3) ||
         !finite_vector(parameters.right.ankle_to_origin, 3))
       return "Each ankle-to-plate offset requires three finite values";
-    if (!finite_vector(parameters.left.linear_transform, 9) ||
-        !finite_vector(parameters.right.linear_transform, 9) ||
-        !finite_vector(parameters.symmetric_transform, 9))
-      return "Each row-major transformation requires nine finite values";
+    Configuration next;
+    if (const auto *error = prepare_matrices(parameters, next.matrices))
+      return error;
     if (!std::isfinite(parameters.left.gain) ||
         !std::isfinite(parameters.right.gain) ||
         !std::isfinite(parameters.ankle_gain))
       return "Wrench gains must be finite";
     if (const auto *error = perturbation_.configure(std::move(perturbation)))
       return error;
-    Configuration next;
     std::copy_n(parameters.left.ankle_to_origin.begin(), 3,
                 next.left.ankle_to_origin.begin());
     std::copy_n(parameters.right.ankle_to_origin.begin(), 3,
                 next.right.ankle_to_origin.begin());
-    next.left.linear_transform =
-        matrix_from_values(parameters.left.linear_transform);
-    next.right.linear_transform =
-        matrix_from_values(parameters.right.linear_transform);
     next.left.gain = parameters.left.gain;
     next.right.gain = parameters.right.gain;
-    next.symmetric_transform =
-        matrix_from_values(parameters.symmetric_transform);
     next.ankle_gain = parameters.ankle_gain;
-    next.same_transformation = parameters.same_transformation;
     next.same_scaling = parameters.same_scaling;
     next.custom_transformation = parameters.custom_transformation;
-    next.matrix_transformation = parameters.matrix_transformation;
     next.scaling = parameters.scaling;
     configuration_ = next;
-    empty_tare_ = {};
-    offset_ = {};
-    has_empty_tare_ = false;
-    subject_mass_kg_ = 0.;
+    clear_tare();
     configured_ = true;
     return nullptr;
   }
 
   const Configuration &configuration() const { return configuration_; }
+
+  bool apply_matrices(const MatrixConfiguration &next, bool right_enabled) {
+    const auto &current = configuration_.matrices;
+    const bool changed = next.for_plate(false) != current.for_plate(false) ||
+                         (right_enabled &&
+                          next.for_plate(true) != current.for_plate(true));
+    configuration_.matrices = next;
+    if (!changed)
+      return false;
+    clear_tare();
+    const bool cancelled = capture_active();
+    capture_ = {};
+    return cancelled;
+  }
 
   const char *validate_inputs(const Inputs &inputs, double time_s) const {
     if (!configured_)
@@ -308,21 +333,24 @@ private:
     return finish(CaptureResult::Success);
   }
 
+  void clear_tare() {
+    empty_tare_ = {};
+    offset_ = {};
+    has_empty_tare_ = false;
+    subject_mass_kg_ = 0.;
+  }
+
   WrenchSample compute_wrench(const Inputs &inputs, double read_time_s) const {
     Wrench left = inputs.left.wrench;
     Wrench right = inputs.right.wrench;
     if (configuration_.custom_transformation)
       wrench_transform::custom_transformation(left, right, read_time_s);
 
-    if (configuration_.matrix_transformation) {
-      const auto &left_matrix = configuration_.same_transformation
-                                    ? configuration_.symmetric_transform
-                                    : configuration_.left.linear_transform;
-      const auto &right_matrix = configuration_.same_transformation
-                                     ? configuration_.symmetric_transform
-                                     : configuration_.right.linear_transform;
-      wrench_transform::apply_matrix_transform(left, left_matrix);
-      wrench_transform::apply_matrix_transform(right, right_matrix);
+    if (configuration_.matrices.enabled) {
+      wrench_transform::apply_matrix_transform(
+          left, configuration_.matrices.for_plate(false));
+      wrench_transform::apply_matrix_transform(
+          right, configuration_.matrices.for_plate(true));
     }
     if (configuration_.scaling) {
       const double left_gain = configuration_.same_scaling

@@ -64,10 +64,23 @@ int main() {
   logic.begin_capture(Capture::Mass);
   CHECK(capture(loaded, 10.) == CaptureResult::Success);
   CHECK(std::abs(logic.subject_mass_kg() - 70.) < 1e-10);
+  auto matrices = logic.configuration().matrices;
+  matrices.left[0][0] = -1.;
+  CHECK(!logic.apply_matrices(matrices, true)); // The symmetric matrix is in use.
+  CHECK(zero(update(loaded, 11.01, 0.).output));
+  CHECK(std::abs(logic.subject_mass_kg() - 70.) < 1e-10);
   logic.deactivate();
   CHECK(logic.activate() == nullptr);
   CHECK(zero(update(loaded, 11.05, 0.).output));
   logic.begin_capture(Capture::EmptyTare);
   CHECK(capture(empty, 12.) == CaptureResult::Success);
   CHECK(logic.subject_mass_kg() == 0.);
+  logic.begin_capture(Capture::Mass);
+  CHECK(update(loaded, 13.01, 0.).capture == CaptureResult::Pending);
+  matrices.same = false;
+  CHECK(logic.apply_matrices(matrices, true));
+  CHECK(!logic.capture_active());
+  CHECK(update(empty, 13.02, 0.).output.wrench.force[0] == -empty.force[0]);
+  logic.begin_capture(Capture::Mass);
+  CHECK(update(loaded, 13.03, 0.).capture == CaptureResult::NeedsEmptyTare);
 }

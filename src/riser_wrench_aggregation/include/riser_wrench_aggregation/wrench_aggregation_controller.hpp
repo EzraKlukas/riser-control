@@ -90,5 +90,15 @@ private:
   rclcpp::TimerBase::SharedPtr capture_timer_;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr
       parameter_guard_;
+  rclcpp::node_interfaces::PostSetParametersCallbackHandle::SharedPtr
+      publish_matrix_parameters_;
+  // Executor and update own separate slots and swap through the middle slot.
+  static constexpr unsigned PendingMatrices = 4;
+  static_assert(std::atomic<unsigned>::is_always_lock_free);
+  std::array<logic::MatrixConfiguration, 3> matrix_configurations_;
+  logic::MatrixConfiguration matrix_candidate_;
+  std::atomic<unsigned> matrix_middle_slot_{1};
+  unsigned matrix_write_slot_ = 2, matrix_read_slot_ = 0;
+  bool publish_matrix_candidate_ = false;
 };
 } // namespace riser_wrench_aggregation
