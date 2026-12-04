@@ -116,9 +116,78 @@ and rad/s for angles. Preview the exact file before starting playback.
 The host checks timing, feedback, limits, and the jog heartbeat.
 
 For plots or recording, use `/dynamic_joint_states` at the controller-manager
-rate or `/g5_plot/dynamic_joint_states` for the 25 Hz stream. The real console's
-**Data** tab can record and export bags. For timing analysis, start with
-[bag_timing.ipynb](../../reports/bag_timing.ipynb).
+rate or `/g5_plot/dynamic_joint_states` for the 25 Hz stream. EtherCAT with
+`force_plates:=true` also exposes full-rate processed wrench telemetry on
+`/ankle_wrench_state_broadcaster/dynamic_joint_states`. Check its `valid` and
+`sample_time` alongside the broadcaster's header. The real console's **Data**
+tab can record and export these ROS topics.
+
+## Record a synchronized EtherCAT trial
+
+Build the real backend with `-DRISER_WITH_IGH=ON`. For an inhibited session
+with all three drives and the ELM, start the recording service in idle mode:
+
+```bash
+ros2 launch riser_bringup control.launch.py backend:=ethercat \
+  commissioning_disabled:=1 enabled_axes:=bottom,hip,torso force_plates:=true \
+  profile_dir:="$PWD/data" capture_on_start:=false
+```
+
+Use **Data → Start full-rate capture** in the console after the drives and
+wrench are reporting valid feedback. Use **Stop full-rate capture** to
+finalize the MCAP and select it for **Verify**, **Export**, and **Transfer**.
+Verify checks source sequence and reports how many cycles have a fresh and
+valid ankle-wrench result. **Open local bag in PlotJuggler** selects the
+full-rate topic when opening a transferred EtherCAT bag. Each Start creates
+a fresh bag. The existing topic recorder is available for supplementary ROS
+topics such as `/controller_manager/activity`, `/parameter_events`, and `/rosout`.
+
+The CLI equivalents are:
+
+```bash
+ros2 run riser_motion g5_trial capture-start
+ros2 run riser_motion g5_trial capture-stop
+ros2 run riser_motion g5_trial verify <finalized-trial-name>
+```
+
+Omitting `profile_dir` disables full-rate capture. Omitting
+`capture_on_start:=false` starts capture at launch for startup profiling.
+Allow roughly 4.7 MB/s for the three-axis and ELM configuration. If the recorder
+is active when the hardware is unconfigured, it drains and finalizes at
+cleanup. Use **Ordered G5 shutdown** or
+`bash src/riser_hardware/scripts/shutdown_g5_drives.sh --stop-controllers`
+from a sourced terminal in the same ROS domain.
+
+### How the timestamps line up
+
+A `/riser/ethercat_cycle` message contains one completed hardware cycle and
+its sequence number. Its integer ROS header stamp is host time just after
+EtherCAT receive. The MCAP index uses that same timestamp.
+
+| Fields | When they were sampled |
+| --- | --- |
+| Drive, transmission and raw ELM feedback | Hardware read. Use `feedback_valid` and `valid` when interpreting the values. The original motor `controlword` field describes the preceding send. |
+| `command_*`, calibration and claim fields | Command-interface values at hardware write entry, after controller update and manager command limiting. Check `velocity_claimed` and the angular claim masks before using values from inactive interfaces. `cycle/command_after_acquisition_ns` is the elapsed monotonic time from acquisition to write entry. Add it to the header stamp to estimate the command timestamp. |
+| `pdo_controlword`, `pdo_target_velocity_counts_s`, `pdo_mode` | Values staged for the current frame after mapping and interlocks. A successful host send does not attest to drive latching. Check `cycle/write_error_mask`. |
+| `ankle_wrench` | Aggregator exports from this cycle, including its own `sample_time`, `valid`, pre-perturbation torque and subject mass. `updated=0` marks a cycle without a complete aggregator update. Perturbation playback, multisine, tare/mass capture and configuration revision are included. |
+
+The footplate command claim bits are 1 for carriage velocity, 2 for pitch
+position and 4 for pitch velocity. The lateral claim bits are 1 for torso
+velocity, 2 for hip velocity and 4 for ML velocity. Sequence gaps and
+`cycle_summary.json` expose queue overflow. The ELM counter delta is modulo
+4. A full counter wrap can hide lost terminal conversions.
+
+Timing fields are in ns. `update_ns` covers the interval from read
+completion to write entry, and `read_to_send_ns` includes the current send
+and staged-output snapshot. Mask bits 0 through 4 are application time,
+receive, motor domain process, motor domain state and slave state for
+`read_error_mask`. For `write_error_mask` they are reference sync, slave
+sync, motor queue, ELM queue and send. EtherCAT WKC states are 0 for zero,
+1 for incomplete and 2 for complete.
+
+Open [bag_timing.ipynb](../../reports/bag_timing.ipynb) to check sequence
+continuity and timing. Use the [EtherCAT timing review](../../reports/ethercat-timing-review.html)
+for the recording path and timing bounds.
 
 For a mock bench checkout, launch
 `ros2 launch riser_bringup ethercat.launch.py drive_backend:=mock commissioning_disabled:=0`.

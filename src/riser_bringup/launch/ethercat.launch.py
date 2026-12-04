@@ -39,6 +39,8 @@ def setup(context):
         "product_code",
         "sync0_shift_ns",
         "commissioning_disabled",
+        "profile_dir",
+        "capture_on_start",
     ]
     values = {key: LaunchConfiguration(key).perform(context) for key in keys}
     config_directory = Path(get_package_share_directory("riser_bringup")) / "config"
@@ -67,6 +69,8 @@ def setup(context):
         max_travel_m=str(travel_cap),
     )
     backend = LaunchConfiguration("drive_backend").perform(context)
+    if backend == "mock" and values["profile_dir"]:
+        raise ValueError("profile_dir requires the real EtherCAT backend")
     selection = LaunchConfiguration("enabled_axes").perform(context)
     axes = profile["axes"]
     if not set(axes) <= {"bottom", "top", "torso", "hip"}:
@@ -282,7 +286,8 @@ def setup(context):
         if backend != "real":
             raise ValueError("ELM3604 force plates require the real backend")
         bringup_config = yaml.safe_load((config_directory / "controllers.yaml").read_text())
-        for name in ("ankle_wrench", "ankle_wrench_plot_broadcaster", "inverted_pendulum"):
+        for name in ("ankle_wrench", "ankle_wrench_state_broadcaster",
+                     "ankle_wrench_plot_broadcaster", "inverted_pendulum"):
             manager_params[name] = bringup_config["controller_manager"]["ros__parameters"][name]
             if name in bringup_config:
                 config[name] = bringup_config[name]
@@ -290,6 +295,20 @@ def setup(context):
             read_time_interface="RiserSystem/read_time", right_plate_enabled=False,
             fixed_flat_footplate=True,
         )
+        if values["profile_dir"]:
+            prefix = "ankle_wrench_capture"
+            config["ankle_wrench"]["ros__parameters"]["cycle_capture_prefix"] = prefix
+            fields = (
+                "force.x force.y force.z torque.x torque.y torque.z sample_time valid "
+                "subject_mass_kg torque.x_before_perturbation multisine_enabled "
+                "csv_playing tare_or_mass_active configuration_revision updated"
+            )
+            interfaces = "".join(
+                f'<command_interface name="{field}"/>' for field in fields.split()
+            )
+            resources.append(
+                f'<gpio name="{prefix}">{interfaces}<state_interface name="active"/></gpio>'
+            )
         balance = config["inverted_pendulum"]["ros__parameters"]
         footplate_enabled = "bottom" in enabled
         available_modes = [mode for mode, available in
@@ -301,7 +320,7 @@ def setup(context):
         if pendulum_mode and mode not in available_modes:
             raise ValueError(f"No {mode} pendulum command interface in this launch")
         if mode in available_modes:
-            balance.update(mode=mode, read_time_interface="RiserSystem/read_time")
+            balance.update(mode=mode, read_time_interface="RiserSystem/read_time_monotonic")
             if mode == "ml":
                 balance["height"] = float(anthropometry["participant_height_m"])
             controllers.append("inverted_pendulum")
@@ -409,7 +428,10 @@ def setup(context):
             Node(
                 package="controller_manager",
                 executable="spawner",
-                arguments=["ankle_wrench", "ankle_wrench_plot_broadcaster", "--param-file", config],
+                arguments=[
+                    "ankle_wrench", "ankle_wrench_state_broadcaster",
+                    "ankle_wrench_plot_broadcaster", "--param-file", config,
+                ],
                 output="screen",
             )
         )
@@ -439,6 +461,14 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             "drive_backend", default_value="real", choices=["real", "mock"]
+        ),
+        DeclareLaunchArgument(
+            "profile_dir", default_value="",
+            description="Write per-cycle EtherCAT MCAP bags under this directory.",
+        ),
+        DeclareLaunchArgument(
+            "capture_on_start", default_value="true", choices=["true", "false"],
+            description="Start capture with hardware or wait for the console's Start button.",
         ),
         DeclareLaunchArgument("enabled_axes", default_value=""),
         DeclareLaunchArgument("position", default_value=""),

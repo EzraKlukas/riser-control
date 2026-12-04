@@ -161,7 +161,7 @@ struct G5Axis {
     EC_WRITE_S32(data_ + target_, target);
     EC_WRITE_S8(data_ + mode_, 9);
   }
-  void export_states(std::vector<hardware_interface::StateInterface> &result) {
+  template <class Binding> void export_states(std::vector<Binding> &result) {
     result.emplace_back(name, "position", &position_);
     result.emplace_back(name, "velocity", &velocity_);
     result.emplace_back(name, "ready", &ready_);

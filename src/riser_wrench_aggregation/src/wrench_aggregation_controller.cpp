@@ -124,13 +124,25 @@ WrenchAggregationController::state_interface_configuration() const {
     names.push_back(read_time_interface_name_);
   if (!fixed_flat_footplate_)
     names.push_back(FootPitch);
+  if (!cycle_capture_prefix_.empty())
+    names.push_back(cycle_capture_prefix_ + "/active");
   return {controller_interface::interface_configuration_type::INDIVIDUAL,
           names};
 }
 
 controller_interface::InterfaceConfiguration
 WrenchAggregationController::command_interface_configuration() const {
-  return {controller_interface::interface_configuration_type::NONE, {}};
+  if (cycle_capture_prefix_.empty())
+    return {controller_interface::interface_configuration_type::NONE, {}};
+  std::vector<std::string> names;
+  for (const auto *field : WrenchInterfaceNames)
+    names.push_back(cycle_capture_prefix_ + "/" + field);
+  for (const auto *field :
+       {SubjectMass, TorqueBefore, "multisine_enabled", "csv_playing",
+        "tare_or_mass_active", "configuration_revision", "updated"})
+    names.push_back(cycle_capture_prefix_ + "/" + field);
+  return {controller_interface::interface_configuration_type::INDIVIDUAL,
+          std::move(names)};
 }
 
 std::vector<hardware_interface::StateInterface::SharedPtr>
@@ -171,6 +183,7 @@ Callback WrenchAggregationController::on_init() {
     auto_declare("right_wrench_transformation",
                  defaults.right.linear_transform);
     auto_declare("read_time_interface", std::string{});
+    auto_declare("cycle_capture_prefix", std::string{});
     auto_declare("right_plate_enabled", true);
     auto_declare("fixed_flat_footplate", false);
     const logic::PerturbationParameters perturbation;
@@ -377,6 +390,9 @@ WrenchAggregationController::on_configure(const rclcpp_lifecycle::State &) {
     fixed_flat_footplate_ = node->get_parameter("fixed_flat_footplate").as_bool();
     read_time_interface_name_ =
         node->get_parameter("read_time_interface").as_string();
+    cycle_capture_prefix_ =
+        node->get_parameter("cycle_capture_prefix").as_string();
+    ++configuration_revision_;
     std::atomic_store(&cached_csv_, next.loaded_csv);
     csv_configured_.store(logic_.csv_configured());
     multisine_configured_.store(logic_.multisine_configured());
@@ -440,6 +456,36 @@ WrenchAggregationController::on_activate(const rclcpp_lifecycle::State &) {
     }
     foot_pitch_interface_ = &*foot_pitch;
   }
+  if (!cycle_capture_prefix_.empty()) {
+    if (is_async()) {
+      RCLCPP_ERROR(get_node()->get_logger(),
+                   "Cycle capture requires synchronous wrench updates");
+      return Callback::ERROR;
+    }
+    const auto name = cycle_capture_prefix_ + "/active";
+    const auto found = std::find_if(
+        state_interfaces_.begin(), state_interfaces_.end(),
+        [&](const auto &interface) { return interface.get_name() == name; });
+    if (found == state_interfaces_.end()) {
+      RCLCPP_ERROR(get_node()->get_logger(),
+                   "Missing cycle capture interface %s", name.c_str());
+      reset();
+      return Callback::ERROR;
+    }
+    cycle_capture_active_ = &*found;
+  }
+  for (const auto &name : command_interface_configuration().names) {
+    const auto found = std::find_if(
+        command_interfaces_.begin(), command_interfaces_.end(),
+        [&](const auto &interface) { return interface.get_name() == name; });
+    if (found == command_interfaces_.end()) {
+      RCLCPP_ERROR(get_node()->get_logger(),
+                   "Missing cycle capture interface %s", name.c_str());
+      reset();
+      return Callback::ERROR;
+    }
+    cycle_capture_handles_.push_back(&*found);
+  }
   if (const auto *error = logic_.activate()) {
     RCLCPP_ERROR(get_node()->get_logger(), "%s", error);
     reset();
@@ -497,6 +543,28 @@ void WrenchAggregationController::publish_sample(
   output_values_[7] = sample.valid ? 1. : 0.;
 }
 
+void WrenchAggregationController::capture_cycle() {
+  if (!cycle_capture_active_ ||
+      cycle_capture_active_->get_optional(1).value_or(0.) != 1.)
+    return;
+  const std::array<double, 6> status{subject_mass_state_,
+                                     logic_.torque_x_before_perturbation(),
+                                     multisine_enabled_.load() ? 1. : 0.,
+                                     logic_.csv_playing() ? 1. : 0.,
+                                     logic_.capture_active() ? 1. : 0.,
+                                     configuration_revision_};
+  size_t i = 0;
+  for (const auto value : output_values_)
+    if (!cycle_capture_handles_[i++]->set_value(value, 1))
+      return;
+  for (const auto value : status)
+    if (!cycle_capture_handles_[i++]->set_value(value, 1))
+      return;
+  // Publish the marker last so a partial sample stays visibly unavailable.
+  const bool marked = cycle_capture_handles_.back()->set_value(1., 1);
+  (void)marked;
+}
+
 void WrenchAggregationController::reset() {
   active_.store(false);
   multisine_enabled_.store(false);
@@ -506,6 +574,8 @@ void WrenchAggregationController::reset() {
     capture_result_.store(logic::CaptureResult::Cancelled);
   logic_.deactivate();
   plate_interfaces_ = {};
+  cycle_capture_handles_.clear();
+  cycle_capture_active_ = nullptr;
   read_time_interface_ = nullptr;
   foot_pitch_interface_ = nullptr;
   publish_sample({});
@@ -521,6 +591,7 @@ Return WrenchAggregationController::update_and_write_commands(
   if (middle_slot_.load() & Pending) {
     read_slot_ = middle_slot_.exchange(read_slot_) & ~Pending;
     auto &next = configurations_[read_slot_];
+    ++configuration_revision_;
     const bool cancelled =
         logic_.apply_configuration(next.wrench, plate_count_ == 2);
     logic_.apply_perturbation(next.perturbation);
@@ -562,6 +633,7 @@ Return WrenchAggregationController::update_and_write_commands(
     measured_mass_kg_.store(subject_mass_state_);
     capture_result_.store(result.capture);
   }
+  capture_cycle();
   return Return::OK;
 }
 } // namespace riser_wrench_aggregation

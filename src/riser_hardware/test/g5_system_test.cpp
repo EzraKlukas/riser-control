@@ -398,21 +398,21 @@ int main(int argc, char **argv) {
     EC_WRITE_U16(domain.bytes.data() + elm.status[i], 1);
     EC_WRITE_S32(domain.bytes.data() + elm.sample[i], -10 + static_cast<int>(i));
   }
-  elm.read(true);
+  elm.read(true, true);
   for (const auto offset : elm.status)
     EC_WRITE_U16(domain.bytes.data() + offset, 0x5001); // Counter and diagnostic notice.
-  elm.read(true);
-  if (elm.valid != 1 ||
+  elm.read(true, true);
+  if (elm.valid != 1 || elm.counter_delta[0] != 1 ||
       elm.left != std::array<double, 6>{-10, -16, -2.25, -5, 0, 0})
     return 9;
-  elm.read(true);
-  if (elm.valid != 0)
+  elm.read(true, true);
+  if (elm.valid != 0 || elm.counter_delta[1] != 0)
     return 10;
   for (const auto offset : elm.status)
     EC_WRITE_U16(domain.bytes.data() + offset, 0x9001);
   EC_WRITE_U16(domain.bytes.data() + elm.status[2], 0x9201); // X3 underrange.
-  elm.read(true);
-  if (elm.valid != 0)
+  elm.read(true, true);
+  if (elm.valid != 0 || elm.headers[2] != 0x9201)
     return 19;
   rclcpp::shutdown();
 }

@@ -3,6 +3,7 @@
 
 import argparse
 import fcntl
+import json
 import re
 import signal
 import socket
@@ -22,17 +23,44 @@ def trial(name):
     return ROOT / name
 
 
-def verify(path, expected=()):
+def verify(path, expected=(), inspect_source=False):
     subprocess.run(["ros2", "bag", "info", str(path)], check=True)
+    from control_msgs.msg import DynamicJointState
+    from rclpy.serialization import deserialize_message
     from rosbag2_py import ConverterOptions, SequentialReader, StorageOptions
 
     reader = SequentialReader()
     reader.open(StorageOptions(uri=str(path)), ConverterOptions("", ""))
-    stats = {}
+    stamped_topics = {
+        topic.name for topic in reader.get_all_topics_and_types()
+        if inspect_source and topic.type == "control_msgs/msg/DynamicJointState"
+    }
+    profile_topic = "/riser/ethercat_cycle"
+    stats, source_stats = {}, {}
+    sequence = 0
+    sequence_contiguous = True
+    wrench_rows = wrench_updates = wrench_valid = 0
     while reader.has_next():
-        topic, _, stamp = reader.read_next()
+        topic, data, stamp = reader.read_next()
         first, last, count, gap = stats.get(topic, (stamp, stamp, 0, 0))
         stats[topic] = first, stamp, count + 1, max(gap, stamp - last)
+        if topic in stamped_topics:
+            message = deserialize_message(data, DynamicJointState)
+            header = message.header.stamp
+            source = header.sec * 10**9 + header.nanosec
+            last_source, source_gap = source_stats.get(topic, (source, 0))
+            source_stats[topic] = source, max(source_gap, source - last_source)
+            if topic == profile_topic:
+                timing = message.interface_values[message.joint_names.index("cycle")]
+                current = int(timing.values[timing.interface_names.index("sequence")])
+                sequence_contiguous &= current == sequence + 1
+                sequence = current
+                if "ankle_wrench" in message.joint_names:
+                    wrench = message.interface_values[message.joint_names.index("ankle_wrench")]
+                    fields = dict(zip(wrench.interface_names, wrench.values))
+                    wrench_rows += 1
+                    wrench_updates += fields["updated"] == 1
+                    wrench_valid += fields["updated"] == 1 and fields["valid"] == 1
     missing = set(expected) - stats.keys()
     if missing:
         raise ValueError("Missing recorded topics: " + ", ".join(sorted(missing)))
@@ -40,9 +68,59 @@ def verify(path, expected=()):
         raise ValueError("Bag is empty")
     for topic, (first, last, count, gap) in stats.items():
         hz = (count - 1) * 1e9 / (last - first) if last > first else 0
-        print(
-            f"{topic} {count} messages, {hz:.1f} Hz across trial, largest reception gap {gap / 1e6:.1f} ms"
-        )
+        gap_summary = f"largest bag timestamp gap {gap / 1e6:.3f} ms"
+        if topic in source_stats:
+            gap_summary += f", largest source gap {source_stats[topic][1] / 1e6:.3f} ms"
+        print(f"{topic} {count} messages, {hz:.1f} Hz across trial, {gap_summary}")
+    if profile_topic in stamped_topics:
+        summary = path / "cycle_summary.json"
+        if not summary.is_file():
+            raise ValueError("Cycle capture has no finalization summary")
+        counts = json.loads(summary.read_text())
+        recorded = stats[profile_topic][2]
+        if (
+            not sequence_contiguous
+            or counts["queue_dropped"]
+            or not recorded == sequence == counts["captured_cycles"] == counts["attempted_cycles"]
+        ):
+            raise ValueError(f"Incomplete cycle capture: {recorded} recorded, {counts}")
+        print(f"Verified all {recorded} cycles")
+        if wrench_rows:
+            print(f"Ankle wrench: {wrench_updates}/{recorded} same-cycle updates, {wrench_valid} valid")
+
+
+def full_rate_capture(action):
+    import rclpy
+    from std_srvs.srv import Trigger
+
+    rclpy.init()
+    node = rclpy.create_node("g5_trial_" + action.replace("-", "_"))
+    try:
+        service = "start_capture" if action == "capture-start" else "stop_capture"
+        client = node.create_client(Trigger, "/riser/" + service)
+        if not client.wait_for_service(timeout_sec=5):
+            raise ValueError('Launch EtherCAT with profile_dir:="$PWD/data" for full-rate capture')
+        result = client.call_async(Trigger.Request())
+        rclpy.spin_until_future_complete(node, result, timeout_sec=120)
+        if not result.done():
+            raise TimeoutError("Capture request timed out. Check the capture status before retrying.")
+        response = result.result()
+        if not response.success:
+            raise ValueError(response.message)
+        path = Path(response.message)
+        print(path)
+        if action == "capture-stop":
+            counts = json.loads((path / "cycle_summary.json").read_text())
+            if counts["queue_dropped"] or counts["attempted_cycles"] != counts["captured_cycles"]:
+                raise ValueError(f"Incomplete capture: {counts}. Use Verify to inspect the bag.")
+            print(f"Finalized {counts['captured_cycles']} cycles")
+        if path.parent.resolve() == ROOT.resolve():
+            print(path.name)
+        else:
+            print("This capture is outside the console trial directory")
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
 
 
 def record(name, topics):
@@ -124,6 +202,12 @@ def export(path, topics, motor_units=None):
         "velocity": "rad_s",
         "torque_nm": "Nm",
         "torque_raw": "permille",
+        "sample_time": "s",
+        "read_time": "s",
+        "read_time_monotonic": "s",
+        "command_velocity_m_s": "m_s",
+        "command_velocity_rad_s": "rad_s",
+        "pdo_target_velocity_counts_s": "counts_s",
     }
     while reader.has_next():
         topic, data, _ = reader.read_next()
@@ -141,7 +225,7 @@ def export(path, topics, motor_units=None):
                             "Specify --motor-units m or rad for unmarked G5 bags"
                         )
                     unit = motor_units if key == "position" else motor_units + "_s"
-                elif key.endswith(("_rad", "_m")):
+                elif key.endswith(("_rad", "_m", "_ns")):
                     unit = key.rsplit("_", 1)[1]
                 samples[prefix + "/stamp_ns"].append(stamp)
                 samples[prefix + "/" + unit].append(value)
@@ -157,6 +241,8 @@ def main():
         "action",
         choices=[
             "start",
+            "capture-start",
+            "capture-stop",
             "worker",
             "pause",
             "resume",
@@ -175,7 +261,11 @@ def main():
     )
     a = parser.parse_intermixed_args()
     ROOT.mkdir(parents=True, exist_ok=True)
-    if a.action == "start":
+    if a.action in ("capture-start", "capture-stop"):
+        full_rate_capture(a.action)
+    elif a.action == "start":
+        if "/riser/ethercat_cycle" in a.topics:
+            raise ValueError("Use capture-start for the full-rate EtherCAT cycle bag")
         name = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ") + (
             "_" + a.name if a.name else ""
         )
@@ -226,7 +316,7 @@ def main():
     elif a.action == "list":
         print("\n".join(p.parent.name for p in sorted(ROOT.glob("*/metadata.yaml"))))
     elif a.action == "verify":
-        verify(trial(a.name))
+        verify(trial(a.name), inspect_source=True)
     else:
         export(trial(a.name), a.topics, a.motor_units)
 

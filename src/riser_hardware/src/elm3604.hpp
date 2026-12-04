@@ -26,6 +26,8 @@ struct Elm3604 {
   std::array<std::array<double, 6>, 6> matrix{};
   std::array<double, 6> left{};
   double valid = 0, left_mask = 0b001110;
+  double wkc = NAN, wc_state = NAN, operational = 0;
+  std::array<double, 3> headers{}, counter_delta{};
 
   bool configure(ec_master_t *master, unsigned position,
                  const std::string &coefficients,
@@ -78,13 +80,27 @@ struct Elm3604 {
     valid = 0;
   }
 
-  void read(bool bus_ok) {
+  void read(bool bus_ok, bool profile) {
+    if (profile) {
+      wkc = wc_state = NAN;
+      operational = 0;
+      headers.fill(NAN);
+      counter_delta.fill(NAN);
+    }
     ec_domain_state_t working_counter{};
     ec_slave_config_state_t state{};
-    if (ecrt_domain_process(domain) || !bus_ok ||
-        ecrt_domain_state(domain, &working_counter) ||
-        working_counter.wc_state != EC_WC_COMPLETE ||
-        ecrt_slave_config_state(slave, &state) || !state.operational) {
+    const bool domain_ok = !ecrt_domain_process(domain) && bus_ok &&
+                           !ecrt_domain_state(domain, &working_counter);
+    const bool slave_ok =
+        domain_ok && (profile || working_counter.wc_state == EC_WC_COMPLETE) &&
+        !ecrt_slave_config_state(slave, &state);
+    if (profile && domain_ok) {
+      wkc = working_counter.working_counter;
+      wc_state = working_counter.wc_state;
+      operational = slave_ok && state.operational;
+    }
+    if (!slave_ok || working_counter.wc_state != EC_WC_COMPLETE ||
+        !state.operational) {
       clear();
       return;
     }
@@ -93,6 +109,11 @@ struct Elm3604 {
     for (unsigned i = 0; i < channel_field.size(); ++i) {
       const uint16_t header = EC_READ_U16(data + status[i]);
       const int counter = header >> 14;
+      if (profile) {
+        headers[i] = header;
+        if (previous_counter[i] >= 0)
+          counter_delta[i] = (counter + 4 - previous_counter[i]) % 4;
+      }
       // Bit 12 announces a new diagnostic message, independently of PDO validity.
       fresh &= previous_counter[i] >= 0 && counter != previous_counter[i] &&
                (header & 0xff) == 1 && !(header & 0x2700);
@@ -108,7 +129,7 @@ struct Elm3604 {
     valid = fresh;
   }
 
-  void export_states(std::vector<hardware_interface::StateInterface> &states) {
+  template <class Binding> void export_states(std::vector<Binding> &states) {
     for (unsigned i = 0; i < fields.size(); ++i)
       states.emplace_back("left_force_plate", fields[i], &left[i]);
     states.emplace_back("left_force_plate", "live_mask", &left_mask);

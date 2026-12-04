@@ -29,6 +29,8 @@
   .timeline { display: grid; grid-template-columns: repeat(5, 1fr); gap: .35rem; list-style: none; padding: 0; }
   .timeline li { background: #e3efeb; border-top: .2rem solid var(--accent); padding: .55rem; min-width: 0; text-align: center; }
   .timeline b { display: block; }
+  pre { background: var(--white); border: 1px solid var(--line); border-radius: .5rem; padding: 1rem; overflow-x: auto; }
+  pre code { background: transparent; padding: 0; }
   nav { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; margin-top: 1rem; }
   label, select { font: inherit; }
   select { max-width: 100%; padding: .3rem; margin-left: .3rem; }
@@ -43,16 +45,112 @@
 <header>
   <h1>RISER EtherCAT timing and integration review</h1>
   <p>The real loop targets <strong>1,000 µs</strong>. The motor driver latches a timing fault when an established read-to-read interval exceeds <strong>5,000 µs</strong>. A shorter interval can still fault if the EtherCAT exchange is incomplete. A gap in a bag alone does not locate a missed control cycle.</p>
-  <p class="ref">Scope: source review and existing timing evidence. The three-drive network, powered stop time and original trial bag were unavailable for measurement in this session.</p>
+  <p><strong>The recurring ROS bag gaps were traced to the joint-state broadcaster.</strong> In a measured 58.5-second window, 59 full-rate joint-state updates never reached ROS publication. Both recorders saved every publication that reached DDS in that window. A separate, direct rosbag2 MCAP captured every completed hardware cycle in the same live run.</p>
+  <p class="ref">Scope includes three-drive EtherCAT and ELM measurements with <code>commissioning_disabled:=1</code>. The drive servo remained off. Powered stop time, worst-case control deadlines and slave command-latch phase remain unqualified.</p>
   <nav aria-label="Report sections">
-    <a href="#integration">Integration findings</a><a href="#bounds">Timing bounds</a><a href="#loss">Missing samples</a><a href="#target">5–10% target</a>
+    <a href="#loss">Data path and clocks</a><a href="#experiment">Live trace</a><a href="#capture">Complete recordings</a><a href="#integration">Integration findings</a><a href="#bounds">Timing bounds</a><a href="#target">5–10% target</a>
   </nav>
 </header>
+
+<section id="loss">
+  <h2>From EtherCAT to the bag</h2>
+  <p>A bag is a record of messages that reach its writer. A message row, a controller update, a successful bus exchange, and a valid sensor conversion are different events. To diagnose a gap, start at the device and follow the same acquisition or update through every boundary where it could disappear.</p>
+  <div class="table-scroll"><table>
+    <caption>What to check at each boundary</caption>
+    <thead><tr><th scope="col">Boundary</th><th scope="col">What can happen</th><th scope="col">Evidence</th></tr></thead>
+    <tbody>
+      <tr><td>Device → EtherCAT domain</td><td>A drive can be out of OP, the domain working counter (WKC) can be incomplete, or the ELM can return an invalid conversion. Motor positions can retain their previous numeric values when feedback is invalid. The ELM counter is two bits, so a full wrap can hide missed conversions.</td><td>Inspect each drive's <code>feedback_valid</code> and both domain WKC states. For the ELM, inspect <code>valid</code>, its status words, and per-channel counter deltas. A stored row with invalid data still counts as a captured host cycle. <a href="../src/riser_hardware/src/elm3604.hpp">ELM input checks</a></td></tr>
+      <tr><td>Host read → controller update</td><td>Late scheduling moves the host read. An update can occur with invalid feedback. A separate controller can intentionally run at a lower rate.</td><td>Compare hardware sequences and monotonic read intervals against the update timestamps. A regular series of reads through a ROS header gap rules out a matching hardware-loop stall. <a href="../src/riser_hardware/src/riser_system.cpp">Hardware adapter</a></td></tr>
+      <tr><td>Update → ROS publish</td><td>The Jazzy joint-state broadcaster uses a single outstanding message in <code>RealtimePublisher</code>. The update thread tries to hand off its sample and keeps running if the slot is busy. The broadcaster ignores a failed handoff and returns success.</td><td>Compare broadcaster update stamps with the exact header stamps reaching <code>rcl_publish</code>. Increasing DDS history or bag cache size has no effect on a sample that never reached ROS publication. <a href="https://github.com/ros-controls/ros2_controllers/blob/4.43.1/joint_state_broadcaster/src/joint_state_broadcaster.cpp#L383-L431">Installed broadcaster version</a></td></tr>
+      <tr><td>ROS publish → recorder take</td><td>Discovery can exclude the beginning of a run. QoS compatibility, bounded DDS writer/reader histories, network delivery, and recorder scheduling can affect which samples are taken. Reliable DDS retries delivery while the relevant sample is retained.</td><td>Match successful publication stamps to successful serialized takes in the actual recorder. Inspect the DDS publication sequence where available. A loss-event total is useful, but it gives neither the missing header stamps nor a complete trial boundary. <a href="https://github.com/ros2/rosbag2/blob/0.26.11/rosbag2_transport/src/rosbag2_transport/recorder.cpp#L695-L750">Jazzy recorder subscription</a></td></tr>
+      <tr><td>Recorder take → saved MCAP row</td><td>Pause can intentionally skip writes. A full recorder cache, storage errors, abrupt termination, or an incomplete bag can leave holes.</td><td>Finalize the bag and compare the saved stamps and multiplicity to the recorder takes. This isolates the storage and recorder path from losses upstream. <a href="https://github.com/ros2/rosbag2/tree/0.26.11#recording-data">Jazzy recording options</a></td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="clocks">Which timestamp answers which question?</h3>
+  <ul>
+    <li><strong>Monotonic hardware read entry</strong> measures interval jitter and read-to-send duration. Use it for timing differences. It has a different epoch from system time.</li>
+    <li><strong>Hardware cycle header</strong> is the host's system clock immediately after EtherCAT receive. It applies to the hardware snapshot. The profile stores this timestamp exactly in the message header and uses it as the bag index time.</li>
+    <li><strong>Broadcaster header</strong> is the controller update's time. For the same published message it survives DDS and storage unchanged. It can differ from the hardware acquisition timestamp. On processed wrench telemetry, <code>ankle_wrench/sample_time</code> gives the acquisition time associated with the valid result.</li>
+    <li><strong>DDS receive time</strong> is the ordinary Jazzy recorder's bag index time in this run. DDS send time is also available in MCAP. Queueing can stretch one reception gap and compress the next. Compare header gaps to understand the delivered source cadence. <a href="https://github.com/ros2/rosbag2/blob/0.26.11/rosbag2_transport/src/rosbag2_transport/recorder.cpp#L736-L748">Recorder timestamp selection</a></li>
+  </ul>
+  <p>Use integer nanoseconds for matching and subtract an origin before converting to floating-point elapsed time. A 2 ms header gap can mean a late update or a missing row. Consecutive sequence numbers with a long interval indicate that those adjacent rows arrived late relative to the nominal cadence. A sequence jump proves missing rows in that sequence space.</p>
+  <div class="interactive card">
+    <label for="case">Three ways to see a 2 ms gap</label>
+    <select id="case">
+      <option value="publish">Publisher skips an update</option>
+      <option value="late">One host cycle is late</option>
+      <option value="storage">Recorder misses a publication</option>
+    </select>
+    <output id="example" for="case" aria-live="polite">Hardware reads at 0, 1 and 2 ms. ROS publishes at 0 and 2 ms. The bag gap is 2 ms even though every motor exchange can be healthy.</output>
+  </div>
+</section>
+
+<section id="experiment">
+  <h2>What the live trace showed</h2>
+  <p>Two earlier 1 kHz bags already showed that some gaps were present in the delivered headers and that reception added its own timing variation. The first had 187 header gaps and 1,179 reception gaps over 1.5 ms. The second had 234 and 1,310. Their longest header gaps were 1.358 s and 0.677 s. Those files lack source sequences and boundary traces, so their individual losses cannot be assigned retrospectively.</p>
+  <p>On December 4, 2026, the follow-up used the three G5 drives and the ELM3604 on riserms, with <code>commissioning_disabled:=1</code> throughout. Jazzy was running joint-state broadcaster 4.43.1, rosbag2 0.26.11, and Fast DDS RMW 8.4.5. The two local MCAP recorders subscribed simultaneously to the same publishers. One used automatic QoS adaptation and the other requested a reliable, transient-local <code>keep_last</code> history of 512. The recorder cache was the CLI default, 100 MiB, for both.</p>
+  <p>A temporary in-memory trace intercepted broadcaster update entry, ROS publish entry and return, and successful serialized takes in each recorder. The controller binaries and bag writer were unchanged. I joined the events by topic and exact source header and checked for duplicates. The comparison covers the overlapping recording interval for each topic, trimmed by one second at each edge to exclude discovery and shutdown. The main comparison window was 58.515 s. The direct capture independently held <strong>77,582 of 77,582 completed hardware cycles</strong>, with contiguous sequences and zero queue drops.</p>
+  <div class="table-scroll"><table>
+    <caption>Matched messages inside the shared recording windows</caption>
+    <thead><tr><th scope="col">Stream</th><th scope="col">Updates</th><th scope="col">Reached ROS publication</th><th scope="col">Taken and saved, default</th><th scope="col">Taken and saved, depth 512</th></tr></thead>
+    <tbody>
+      <tr><td>Main <code>/dynamic_joint_states</code></td><td>58,515</td><td>58,456 <strong>(59 absent)</strong></td><td>58,456</td><td>58,456</td></tr>
+      <tr><td>Full-rate ankle wrench</td><td>58,514</td><td>58,499 <strong>(15 absent)</strong></td><td>58,499</td><td>58,499</td></tr>
+      <tr><td>25 Hz <code>/g5_plot</code></td><td>1,463</td><td>1,463</td><td>1,463</td><td>1,463</td></tr>
+    </tbody>
+  </table></div>
+  <p>Both MCAPs retained every successful ROS publication in the comparison windows. The ROS publish calls returned success, the serialized takes matched the saved rows, and the deeper subscription recovered no additional rows. Both recorders logged two aggregate RMW loss events over their entire sessions. The captured DDS writer sequences were contiguous from their first to last successful takes on each traced topic. The loss events therefore do not account for the missing rows inside the compared windows. The earlier recorder warnings establish transport as a separate reported failure mode. The earlier trials did not match individual DDS identities against stored rows.</p>
+
+  <h3>The 10.953 ms gap, one update at a time</h3>
+  <p>In the largest main-topic gap, the broadcaster handed off an update at the start of the interval. Its worker reached <code>rcl_publish</code> 9.855 ms after that update began, and the call returned 0.245 ms later. Ten subsequent updates ran in the meantime and produced no ROS publication. The next delivered header was 10.953 ms after the previous header. Both recorders saw the same gap. The direct bag contains consecutive cycles 62,136–62,146 across those header stamps, with 993–1,005 µs read intervals and complete WKC in both domains.</p>
+  <div class="table-scroll"><table>
+    <caption>Elapsed time near the largest gap. The update entry is the observed trace boundary.</caption>
+    <thead><tr><th scope="col">Elapsed time</th><th scope="col">Observed event</th></tr></thead>
+    <tbody>
+      <tr><td>0.000 ms</td><td>Broadcaster updates the sample that will eventually be delivered.</td></tr>
+      <tr><td>0.982–8.980 ms</td><td>Nine updates run while that sample is still upstream of <code>rcl_publish</code>.</td></tr>
+      <tr><td>9.855 ms</td><td>The original sample enters <code>rcl_publish</code>.</td></tr>
+      <tr><td>9.961 ms</td><td>A tenth update runs during that publish call. It also yields no publication.</td></tr>
+      <tr><td>10.100 ms</td><td>The original sample's publish call returns success.</td></tr>
+      <tr><td>10.953 ms</td><td>The next delivered sample's update runs.</td></tr>
+    </tbody>
+  </table></div>
+  <p>Across all 59 missing main-topic updates, 37 began before the preceding sample entered <code>rcl_publish</code> and 22 began while that call was in progress. The single-slot handoff is the mechanism that loses the intervening updates. The trace did not profile individual worker scheduling events inside the 9.855 ms interval, so it cannot distinguish delayed thread scheduling, message copying, or other work before the publish call. The probes add some overhead, so the measured rates and worst gap apply to this run. Comparable source gaps were already present in uninstrumented runs.</p>
+</section>
+
+<section id="capture">
+  <h2>How to get a complete trial recording</h2>
+  <p>To test the recorder independently of the live broadcaster, I played the direct capture at its original 1 kHz cadence on a separate localhost ROS domain, with the robot control process stopped. A stock <code>ros2 bag record</code> process saved <strong>all 77,582 messages in order</strong>. The ordered, length-prefixed serialized payloads had the same SHA-256 in both bags, including the source timestamps and cycle sequences. The bag reception timestamps differed, as expected for replay. This experiment shows that stock DDS and rosbag2 carried this workload without losing a row when supplied with a complete stream.</p>
+  <p>Use the direct MCAP path for every completed <strong>hardware cycle</strong>. It writes the same rosbag2 storage format through a preallocated ring and a normal-priority writer thread. This removes the broadcaster handoff, DDS, and recorder subscription from the acquisition path. Keep <code>/g5_plot/dynamic_joint_states</code> for live plotting. The full-rate ROS wrench broadcaster is useful for inspecting processed control output, but still uses the same single-slot handoff.</p>
+  <pre><code>ros2 launch riser_bringup control.launch.py backend:=ethercat \
+  commissioning_disabled:=1 enabled_axes:=bottom,hip,torso \
+  force_plates:=true profile_dir:="$PWD/data"</code></pre>
+  <p>Run ordered shutdown in the same ROS domain and use the reported path after finalization. Use the console's <strong>Verify</strong> action or the commands below. Verify checks sequence continuity and reconciles the attempted, captured, and dropped cycle counts. The notebook also compares intervals, clocks, domain state, and validity.</p>
+  <pre><code>bash src/riser_hardware/scripts/shutdown_g5_drives.sh --stop-controllers
+ros2 run riser_motion g5_trial verify ethercat_&lt;timestamp&gt;</code></pre>
+  <p>At 1 kHz, the profiling ring has room for 8,192 rows, or about 8.2 seconds of writer backlog when it starts empty. A longer stall or a sustained throughput deficit can overflow it. An incomplete finalization or a sequence hole fails verification. Separately qualify the recorded interval for fresh samples. In the post-amplifier-zero run, the ELM first produced valid data 14.9 seconds after hardware activation, 6.3 seconds after complete motor exchange. Starting the trial at motor OP would have included an invalid force-data interval even in a gap-free bag.</p>
+  <p>To preserve every <em>processed controller output</em> live, its producer would also need a bounded queue before any non-realtime or DDS work, per-output sequence and source time, and a checked drain at stop. A reliable subscription or larger bag cache only addresses the downstream stages. Blocking the control loop on a subscriber or disk would trade capture loss for unbounded control latency. A bounded nonblocking path makes overload visible and lets the trial be rejected cleanly. The EtherCAT cycle recorder now includes the synchronous ankle-wrench aggregator on that path, along with pre-mapping command interfaces and staged drive outputs. See the motion guide for the capture controls and timestamp conventions.</p>
+  <details>
+    <summary>Repeat the isolated recorder check</summary>
+    <p>Use an unused ROS domain with localhost discovery in both terminals, and a finalized state-only profiler bag as input. Save this QoS as <code>replay-qos.yaml</code>. It gives each endpoint a history deep enough to absorb modest scheduling delays during the check.</p>
+    <pre><code>/riser/ethercat_cycle:
+  history: keep_last
+  depth: 512
+  reliability: reliable
+  durability: volatile</code></pre>
+    <p>Start the recorder first. Use the same QoS file in the player and confirm the recorder subscribes before playback begins.</p>
+    <pre><code>ros2 bag record -s mcap -o replay_copy --topics /riser/ethercat_cycle   --qos-profile-overrides-path replay-qos.yaml
+ros2 bag play "$SOURCE_BAG" --delay 5 --read-ahead-queue-size 5000   --wait-for-all-acked 5000 --qos-profile-overrides-path replay-qos.yaml</code></pre>
+    <p>After the player completes, stop the recorder normally and compare row count, source sequence and payloads. DDS acknowledgement confirms delivery at the middleware layer. Comparing the finalized files checks that the recorder also saved the deliveries.</p>
+  </details>
+  <p class="ref"><a href="../src/riser_motion/README.md#record-a-synchronized-ethercat-trial">Profiling workflow</a> · <a href="bag_timing.ipynb">Timing and gap notebook</a> · <a href="../src/riser_hardware/src/cycle_profile.cpp">Bounded MCAP capture</a></p>
+</section>
 
 <section id="integration">
   <h2>Integration findings</h2>
   <ol>
-    <li><strong>Qualify communications before releasing brakes.</strong> The configured drive identities, position map and enabled mask are checked at configure and activate. The driver also validates connected, excluded motors. Keep all three verified serials in <code>axes.yaml</code> even if testing one motor. Use <code>commissioning_disabled:=1</code> for the first cyclic checkout. In the powered configuration, any selected healthy motor can enable at zero velocity before a controller claims it. The ordered shutdown helper now requests PREOP for all supported G5 drives. Verify the complete shutdown path with the three-drive configuration before powered use. <span class="ref"><a href="../src/riser_hardware/include/riser_hardware/g5_topology.hpp">Topology validation</a> · <a href="../src/riser_hardware/src/g5_axis.hpp">Servo staging</a> · <a href="../src/riser_hardware/scripts/shutdown_g5_drives.sh">G5 shutdown helper</a></span></li>
+    <li><strong>Qualify communications before releasing brakes.</strong> The configured drive identities, position map and enabled mask are checked at configure and activate. The driver also validates connected, excluded motors. Keep all three verified serials in <code>axes.yaml</code> even if testing one motor. Use <code>commissioning_disabled:=1</code> for the first cyclic checkout. In the powered configuration, any selected healthy motor can enable at zero velocity before a controller claims it. The ordered shutdown helper waits for fresh operation-disabled PDO feedback, then requests PREOP for each supported G5 before stopping cyclic exchange. The trace run ended with all three drives in PREOP and zero error and detail codes. <span class="ref"><a href="../src/riser_hardware/include/riser_hardware/g5_topology.hpp">Topology validation</a> · <a href="../src/riser_hardware/src/g5_axis.hpp">Servo staging</a> · <a href="../src/riser_hardware/scripts/shutdown_g5_drives.sh">G5 shutdown helper</a></span></li>
     <li><strong>Match the drive setup as well as the identity.</strong> The real launch uses one encoder scale and one motor speed cap for all three axes. Verify that gearing, encoder units and linear travel per revolution actually match. Check the signed response of both limit switches and brake wiring per axis. Verify both lateral spans against the 560 mm estimate and 600 mm search budget, and keep the 1 kHz manager rate paired with the 1 ms PDO/DC cycle when supplying a custom controller YAML. A controller-manager rate override does not change the hardware cycle in the generated robot description. <span class="ref"><a href="../src/riser_bringup/config/axes.yaml">Axis configuration</a> · <a href="../src/riser_bringup/launch/ethercat.launch.py">Real launch</a></span></li>
     <li><strong>Check force data before activating balance.</strong> The real chain expects the EK1100 followed immediately by the expected ELM3604, and currently reads three channels from the left plate. Check channel wiring, the amplifier/plate calibration and the torque sign with a known-direction load. Verify a stable, advancing acquisition stamp and valid wrench. One invalid wrench can return a controller error even while the motors continue to exchange PDOs. After a motor fault, a healthy-looking position value can still be retained from an earlier cycle and calibration can be invalidated. <span class="ref"><a href="../src/riser_hardware/src/elm3604.hpp">ELM3604 input</a> · <a href="../src/riser_hardware/src/riser_system.cpp">Hardware read and calibration</a> · <a href="../src/riser_inverted_pendulum/src/inverted_pendulum_controller.cpp">Pendulum adapter</a></span></li>
     <li><strong>Keep launch failures distinct from timing faults.</strong> The real launch still starts separate controller spawners concurrently. Jazzy spawners share a lock, so a first spawner waiting for a manager that failed topology or hardware configuration can make subsequent spawners report lock timeouts. Diagnose the first manager error first. For a later code change, serializing those groups would reduce this ambiguity, as in the Gazebo launch. <span class="ref"><a href="../src/riser_bringup/launch/ethercat.launch.py">EtherCAT spawners</a> · <a href="../src/riser_bringup/launch/control.launch.py">Gazebo sequencing</a></span></li>
@@ -87,26 +185,7 @@
     </tbody>
   </table></div>
   <p class="note">The 5 ms motor guard detects a late read when execution resumes. A hard-realtime claim requires a demonstrated bound on the relevant end-to-end deadline and a verified response if the host or network cannot deliver a shutdown PDO.</p>
-  <p>For a follow-up change, use a monotonic acquisition interval for balance integration and keep the system-time stamp for correlation with other streams. A system-clock step can change the current pendulum interval even when the motor guard measures regular reads. <a href="../src/riser_hardware/src/riser_system.cpp">Hardware clock selection</a> · <a href="../src/riser_inverted_pendulum/src/inverted_pendulum_controller.cpp">Pendulum interval calculation</a></p>
-</section>
-
-<section id="loss">
-  <h2>How a missing sample can reach a bag unnoticed</h2>
-  <div class="interactive card">
-    <label for="case">Illustrative 2 ms gap</label>
-    <select id="case">
-      <option value="publish">Publisher skips one update</option>
-      <option value="late">One host cycle is late</option>
-      <option value="storage">Recorder misses one message</option>
-    </select>
-    <output id="example" for="case" aria-live="polite">Hardware reads at 0, 1 and 2 ms. ROS publishes at 0 and 2 ms. The bag gap is 2 ms even though every motor exchange can be healthy.</output>
-  </div>
-  <ol>
-    <li><strong>Acquisition can advance without preserving every conversion.</strong> A valid motor WKC confirms a domain exchange. The motor PDOs carry encoder values and status, with no exported per-drive sample sequence. ELM counter leaps can go unflagged as described above. Conversely, a motor exchange fault can still produce a ROS row with retained numeric position or velocity. Record and inspect <code>feedback_valid</code>, <code>ready</code>, <code>host_fault</code> and wrench <code>valid</code>. The motor <code>velocity</code> is the scaled G5 PDO value, so a 2 ms bag gap alone cannot double it. <a href="../src/riser_hardware/src/g5_axis.hpp">Motor feedback export</a></li>
-    <li><strong>ROS can deliberately publish less often or skip a publication.</strong> <code>/g5_plot/dynamic_joint_states</code> is configured for 25 Hz, about 40 ms per message. The main joint-state broadcaster can run at the manager rate. Jazzy's broadcaster stamps messages with its update time and uses the nonblocking realtime publisher. When the worker is busy, a handoff can fail while the broadcaster still returns success. A failed interface read can also leave a previous value in the outgoing message. <a href="../src/riser_bringup/launch/ethercat.launch.py">Broadcaster rates</a> · <a href="https://github.com/ros-controls/ros2_controllers/blob/4.42.1/joint_state_broadcaster/src/joint_state_broadcaster.cpp#L383-L431">Installed Jazzy broadcaster version</a></li>
-    <li><strong>Transport and recording add independent loss paths.</strong> Discovery can miss initial publications. DDS QoS, history and backpressure can affect what reaches the recorder. A paused recorder, a full writer cache or slow storage can leave gaps with no motor fault. Compare embedded source stamps with bag reception times. A reception-only spike is consistent with buffering or scheduling. A source-stamp gap can result from a late update, a skipped publish or a lost intervening message. The trial script checks topic presence and prints counts and maximum reception gaps, with no per-topic gap threshold or sequence test. <a href="../src/riser_motion/scripts/g5_trial">Trial recorder and verifier</a> · <a href="https://github.com/ros2/rosbag2/tree/jazzy#overriding-qos-profiles">Jazzy rosbag2 QoS</a></li>
-  </ol>
-  <p>To localize a future loss, record a monotonically increasing hardware read sequence, per-domain good/bad exchange counts, ELM counter deltas, and publisher handoff attempts/skips. Put source sequence and timestamps on delivered samples and collect both source and reception times. Use preallocated counters or a bounded buffer with draining off the update thread. The checked local recorder CLI provides QoS and cache controls, but does not advertise the newer loss-statistics rate option. Check the target's installed CLI before depending on loss events. <a href="bag_timing.ipynb">Existing bag analysis notebook</a></p>
+  <p>EtherCAT pendulum integration uses the monotonic read-entry interval between valid force-plate acquisitions. Wrench correlation uses the system-time acquisition stamp. <a href="../src/riser_hardware/src/riser_system.cpp">Hardware clock selection</a> · <a href="../src/riser_inverted_pendulum/src/inverted_pendulum_controller.cpp">Pendulum interval calculation</a></p>
 </section>
 
 <section id="target">
@@ -116,14 +195,14 @@
     <li><strong>Measure under the actual workload.</strong> First collect torque-inhibited data with all three G5s and the ELM in OP. Compare runs with and without the intended controller set, broadcasters, DDS traffic and disk recording. Check actual FIFO priority, CPU affinity, IRQ placement and memory locking. Keep GUI/recording work off the update CPU where practicable, then repeat the same test. Validate powered idle and controller handoff separately. No trace from a host-only scheduler test establishes the three-drive bound.</li>
     <li><strong>Keep the existing fault policy while gathering evidence.</strong> Consider a separate upper deadline trip only after showing that it corresponds to an unacceptable bus age or phase and that shutdown and brake behavior are acceptable for the resulting trip rate. A symmetric 5% fault band would also trip on short catch-up intervals. Reducing the host guard does not improve scheduling jitter. Keep WKC, feedback and watchdog checks independent of any new threshold.</li>
   </ol>
-  <p class="ref">Existing evidence for comparison: a host-only cyclictest session observed 43 µs maximum wake latency. The adjacent 1 kHz ROS mock diagnostics imply intervals of approximately 881–1,110 µs, and a subscriber saw a maximum source-stamp gap of about 3.97 ms. Those measurements reflect different layers or runs, and the subscriber gap may include publication or transport loss. They do not establish a powered three-axis deadline or identify the cause of the reported bag gap. <a href="riserms-realtime-setup.md">Realtime host measurements</a> · <a href="riserms-ethercat-commissioning.md">Commissioning evidence</a></p>
+  <p class="ref">The post-amplifier-zero inhibited run showed steady read intervals of 967–1,040 µs and a maximum read-to-send duration of 262 µs. An earlier inhibited run had 159 intervals outside ±100 µs. A separate host-only cyclictest observed 43 µs maximum wake latency. Each result measures a different interval or workload. The late-read drive guard acts after the host resumes. Qualifying a powered deadline requires bounds on wake latency, end-to-end command age and DC phase, plus verification of the watchdog and brake response when a frame cannot be delivered. <a href="riserms-realtime-setup.md">Realtime host measurements</a> · <a href="riserms-ethercat-commissioning.md">Commissioning evidence</a></p>
 </section>
 </main>
 <script>
   const cases = {
     publish: "Hardware reads at 0, 1 and 2 ms. ROS publishes at 0 and 2 ms. The bag gap is 2 ms even though every motor exchange can be healthy.",
     late: "Hardware reads at 0 and 2 ms. ROS and the bag both see a 2 ms gap. The interval alone is under the motor fault threshold. A motor WKC or ELM freshness check can still fail independently.",
-    storage: "Hardware reads and ROS publishes at 0, 1 and 2 ms. The bag contains 0 and 2 ms. Neither the hardware guard nor a sequence count at the publisher alone flags recorder loss."
+    storage: "Hardware reads and ROS publishes at 0, 1 and 2 ms. The bag contains 0 and 2 ms. Compare the published, taken and stored sample identities to locate where the row disappeared."
   };
   const selection = document.querySelector("#case");
   const example = document.querySelector("#example");

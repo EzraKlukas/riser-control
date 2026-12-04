@@ -491,8 +491,12 @@ sudo journalctl -k -b --since "$(cat "$RUN/start-time")" --no-pager > "$RUN/kern
 grep -E 'Disabled PDO summary|Incomplete OP detail|Overrun' "$RUN/launch.log"
 ```
 
-Require complete WKC (3/3), no incomplete established-OP samples, zero
-enabled and faulted samples, and a deliberate OP exit with a PREOP tail.
+Require complete WKC (9 for the three-drive domain), no incomplete
+established-OP samples, zero enabled and faulted samples, and a deliberate
+OP exit with a PREOP tail. The shutdown helper confirms operation-disabled
+PDOs before requesting PREOP and keeps PDO exchange running through the
+transition. See the [profiling workflow](../src/riser_motion/README.md#record-a-synchronized-ethercat-trial)
+for recording both domains and the timing of each cycle.
 Check idle/PREOP, error/detail zero, disabled statusword and original
 raw position/velocity within measurement uncertainty. Save the startup
 kernel log, WKC breakdown and maximum PDO read interval. Record sync

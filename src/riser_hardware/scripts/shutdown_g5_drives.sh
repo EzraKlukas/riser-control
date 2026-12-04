@@ -35,15 +35,30 @@ if $stop_controllers; then
 fi
 interfaces=$(ros_control list_hardware_interfaces)
 if ! grep -Eq '_motor/velocity.*\[unclaimed\]' <<<"$interfaces" ||
-   grep -Eq '\[claimed\]' <<<"$interfaces"; then
+   awk '/\[claimed\]/ && !/ankle_wrench_capture\// { claimed = 1 } END { exit !claimed }' <<<"$interfaces"; then
   echo "Release all motor command interfaces before requesting PREOP." >&2
   exit 1
 fi
 
-# Keep cyclic exchange running until all targeted drives have settled in PREOP.
-positions=$(awk '{print $1}' <<<"$drives" | paste -sd, -)
-"${bus[@]}" -p "$positions" states PREOP
+# Inhibit drive commands in the cyclic loop and wait for fresh
+# operation-disabled feedback before asking any drive to leave OP.
+prepared=false
+for ((attempt=0; attempt<8; ++attempt)); do
+  if response=$(timeout 5s ros2 service call /riser/prepare_shutdown std_srvs/srv/Trigger '{}') &&
+     grep -q 'success=True' <<<"$response"; then
+    prepared=true
+    break
+  fi
+done
+if ! $prepared; then
+  echo "Drive disable could not be confirmed. The inhibited PDO loop was left running." >&2
+  exit 1
+fi
+
 expected=$(awk '{print $1, "PREOP", $3}' <<<"$drives")
+while read -r position _; do
+  "${bus[@]}" -p "$position" states PREOP
+done <<<"$drives"
 consecutive=0
 for ((attempt=0; attempt<100; ++attempt)); do
   if [[ $(g5_drives) == "$expected" ]]; then
@@ -55,7 +70,8 @@ for ((attempt=0; attempt<100; ++attempt)); do
   sleep 0.02
 done
 if (( consecutive < 4 )); then
-  echo "The G5 drives did not settle in PREOP. The ROS hardware loop was left running." >&2
+  echo "The G5 drives did not settle in PREOP. The inhibited PDO loop was left running." >&2
+  "${bus[@]}" slaves >&2
   exit 1
 fi
 

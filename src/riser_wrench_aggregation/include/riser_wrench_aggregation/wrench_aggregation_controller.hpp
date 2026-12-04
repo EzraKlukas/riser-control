@@ -66,6 +66,7 @@ private:
   static bool read_sample(const PlateInterfaces &, logic::PlateSample &);
   bool read_inputs(logic::Inputs &) const;
   void publish_sample(const logic::WrenchSample &);
+  void capture_cycle();
   void reset();
   using CaptureReply = std::function<void(bool, const std::string &)>;
   void request_capture(logic::Capture, CaptureReply);
@@ -78,6 +79,11 @@ private:
   std::array<double, 8> output_values_{};
   logic::WrenchAggregationLogic logic_;
   std::string read_time_interface_name_;
+  std::string cycle_capture_prefix_;
+  hardware_interface::LoanedStateInterface *cycle_capture_active_ = nullptr;
+  std::vector<hardware_interface::LoanedCommandInterface *>
+      cycle_capture_handles_;
+  double configuration_revision_ = 0.;
   bool fixed_flat_footplate_ = false;
   hardware_interface::LoanedStateInterface *read_time_interface_ = nullptr;
   hardware_interface::LoanedStateInterface *foot_pitch_interface_ = nullptr;

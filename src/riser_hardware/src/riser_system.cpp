@@ -1,19 +1,23 @@
+#include "cycle_profile.hpp"
 #include "elm3604.hpp"
 #include "footplate_pitch.hpp"
 #include "g5_axis.hpp"
 #include "lateral_pair.hpp"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cinttypes>
 #include <ecrt.h>
 #include <hardware_interface/system_interface.hpp>
+#include <mutex>
 #include <pluginlib/class_list_macros.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <riser_hardware/csv_logic.hpp>
 #include <riser_hardware/g5_topology.hpp>
 #include <riser_kinematics/command_mode.hpp>
 #include <set>
+#include <std_srvs/srv/trigger.hpp>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -25,6 +29,8 @@ constexpr uint32_t kRotaryG5Product = 0x00000004; // R88D-KN04L-ECT
 constexpr char kFootplate[] = "foot_plate_pitch";
 constexpr char kMl[] = "ml_angle";
 constexpr unsigned MlCommand = 4;
+constexpr unsigned kDisabledConfirmationCycles = 5;
+constexpr int kMotorWriteErrors = 0b10111; // Exclude the ELM queue bit.
 
 unsigned lateral_commands(const std::vector<std::string> &keys) {
   unsigned modes = 0;
@@ -68,7 +74,7 @@ class RiserSystem final : public hardware_interface::SystemInterface {
   bool has_pitch_ = false, has_pitch_position_ = false,
        has_pitch_velocity_ = false;
   std::atomic<bool> pitch_valid_{false};
-  double read_time_s_ = NAN;
+  double read_time_s_ = NAN, read_time_monotonic_s_ = NAN;
   rclcpp::Clock acquisition_clock_{RCL_SYSTEM_TIME};
   std::atomic<unsigned> bottom_claim_{0};
   LateralPair ml_;
@@ -81,8 +87,27 @@ class RiserSystem final : public hardware_interface::SystemInterface {
   std::vector<double> excluded_discovered_;
   double position_scale_ = 0, velocity_scale_ = 0, speed_limit_ = 0;
   uint32_t cycle_ns_ = 1000000;
-  bool active_ = false;
+  std::atomic<bool> active_{false};
   bool commissioning_disabled_ = true;
+  std::atomic<bool> shutdown_requested_{false}, shutdown_confirmed_{false};
+  unsigned disabled_cycles_ = 0;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr shutdown_service_;
+  CycleProfile profile_;
+  std::mutex capture_mutex_;
+  std::string capture_directory_, capture_path_;
+  using Trigger = std_srvs::srv::Trigger;
+  rclcpp::Service<Trigger>::SharedPtr capture_start_, capture_stop_,
+      capture_status_;
+  std::vector<double> wrench_capture_;
+  double wrench_capture_active_ = 0.;
+  struct DriveCapture {
+    double velocity_claimed = 0, calibrating = 0, limit_blocked = 0;
+    double controlword = NAN, target_velocity = NAN, mode = NAN;
+  };
+  std::array<DriveCapture, 4> drive_capture_;
+  double pitch_claim_ = 0, ml_claim_ = 0, recording_shutdown_ = 0;
+  double motor_wkc_ = NAN, motor_wc_state_ = NAN, read_errors_ = 0;
+  std::array<double, 4> slave_al_state_{};
   std::chrono::steady_clock::time_point last_{};
   double number(const std::string &key) {
     const auto &s = info_.hardware_parameters.at(key);
@@ -174,12 +199,17 @@ class RiserSystem final : public hardware_interface::SystemInterface {
   void release() {
     if (master_)
       ecrt_release_master(master_);
+    {
+      std::lock_guard lock(capture_mutex_);
+      profile_.stop();
+      capture_directory_.clear();
+    }
     master_ = nullptr;
     domain_ = nullptr;
     elm_ = {};
     pitch_ = {};
     pitch_valid_ = false;
-    read_time_s_ = NAN;
+    read_time_s_ = read_time_monotonic_s_ = NAN;
     bottom_claim_ = 0;
     lateral_claim_ = 0;
     ml_valid_ = false;
@@ -193,7 +223,7 @@ class RiserSystem final : public hardware_interface::SystemInterface {
     data_ = nullptr;
   }
 
-  void send(bool stopping) {
+  int send(bool stopping) {
     const int reference = ecrt_master_sync_reference_clock(master_);
     const int slaves = ecrt_master_sync_slave_clocks(master_);
     const unsigned mode = bottom_claim_;
@@ -209,7 +239,8 @@ class RiserSystem final : public hardware_interface::SystemInterface {
               velocity_scale_);
     }
     const int queued = ecrt_domain_queue(domain_);
-    if (force_plates_ && ecrt_domain_queue(elm_.domain))
+    const int elm_queued = force_plates_ ? ecrt_domain_queue(elm_.domain) : 0;
+    if (elm_queued)
       elm_.clear();
     const int sent = ecrt_master_send(master_);
     for (auto &a : axes_) {
@@ -223,6 +254,159 @@ class RiserSystem final : public hardware_interface::SystemInterface {
         a.brake_request = a.controlword == 0x000f;
       }
     }
+    return (!!reference) | ((!!slaves) << 1) | ((!!queued) << 2) |
+           ((!!elm_queued) << 3) | ((!!sent) << 4);
+  }
+
+  void start_capture() {
+    auto bindings = state_bindings<StateBinding>();
+    const auto command = CapturePhase::Command;
+    const auto sent = CapturePhase::Send;
+    bindings.emplace_back("ethercat", "motor_wkc", &motor_wkc_);
+    bindings.emplace_back("ethercat", "motor_wc_state", &motor_wc_state_);
+    bindings.emplace_back("ethercat", "read_error_mask", &read_errors_);
+    bindings.emplace_back("ethercat", "shutdown_requested",
+                          &recording_shutdown_, sent);
+    for (size_t i = 0; i < axes_.size(); ++i) {
+      const auto &axis = axes_[i];
+      const auto &drive = drive_capture_[i];
+      bindings.emplace_back(axis.name, "al_state", &slave_al_state_[i]);
+      bindings.emplace_back(axis.name, "command_velocity_m_s", &axis.command_,
+                            command);
+      bindings.emplace_back(axis.name, "command_calibration_midpoint_m",
+                            &axis.calibration_midpoint, command);
+      bindings.emplace_back(axis.name, "command_calibration_half_travel_m",
+                            &axis.calibration_half_travel, command);
+      bindings.emplace_back(axis.name, "velocity_claimed",
+                            &drive.velocity_claimed, sent);
+      bindings.emplace_back(axis.name, "calibrating", &drive.calibrating, sent);
+      bindings.emplace_back(axis.name, "velocity_limit_blocked",
+                            &drive.limit_blocked, sent);
+      bindings.emplace_back(axis.name, "pdo_target_velocity_counts_s",
+                            &drive.target_velocity, sent);
+      bindings.emplace_back(axis.name, "pdo_controlword", &drive.controlword,
+                            sent);
+      bindings.emplace_back(axis.name, "pdo_mode", &drive.mode, sent);
+    }
+    if (has_pitch_) {
+      if (has_pitch_position_)
+        bindings.emplace_back(kFootplate, "command_position_rad",
+                              &pitch_.position_command, command);
+      if (has_pitch_velocity_)
+        bindings.emplace_back(kFootplate, "command_velocity_rad_s",
+                              &pitch_.velocity_command, command);
+      bindings.emplace_back(kFootplate, "command_mode_mask", &pitch_claim_,
+                            sent);
+    }
+    if (has_ml_) {
+      bindings.emplace_back(kMl, "command_velocity_rad_s", &ml_.command,
+                            command);
+      bindings.emplace_back(kMl, "command_mode_mask", &ml_claim_, sent);
+    }
+    if (force_plates_) {
+      bindings.emplace_back("ethercat", "elm_wkc", &elm_.wkc);
+      bindings.emplace_back("ethercat", "elm_wc_state", &elm_.wc_state);
+      bindings.emplace_back("ethercat", "elm_operational", &elm_.operational);
+      for (size_t i = 0; i < elm_.headers.size(); ++i) {
+        const auto channel = "channel_" + std::to_string(i + 1);
+        bindings.emplace_back("elm", channel + "_status", &elm_.headers[i]);
+        bindings.emplace_back("elm", channel + "_counter_delta",
+                              &elm_.counter_delta[i]);
+      }
+    }
+    if (!wrench_capture_.empty()) {
+      const auto &fields = info_.gpios.front().command_interfaces;
+      for (size_t i = 0; i < fields.size(); ++i)
+        bindings.emplace_back("ankle_wrench", fields[i].name,
+                              &wrench_capture_[i], sent);
+    }
+    capture_path_ = profile_.start(capture_directory_, std::move(bindings),
+                                   cycle_ns_, commissioning_disabled_);
+  }
+
+  void setup_capture() {
+    const auto path = info_.hardware_parameters.find("profile_dir");
+    if (path == info_.hardware_parameters.end() || path->second.empty())
+      return;
+    std::lock_guard lock(capture_mutex_);
+    capture_directory_ = path->second;
+    if (auto node = get_node(); node && !capture_start_) {
+      capture_start_ = node->create_service<Trigger>(
+          "/riser/start_capture",
+          [this](const Trigger::Request::SharedPtr,
+                 Trigger::Response::SharedPtr response) {
+            std::lock_guard lock(capture_mutex_);
+            if (capture_directory_.empty() || !active_ || shutdown_requested_) {
+              response->message =
+                  "Full-rate capture needs active EtherCAT hardware";
+              return;
+            }
+            if (profile_.running()) {
+              response->message =
+                  "Full-rate capture already recording: " + capture_path_;
+              return;
+            }
+            try {
+              start_capture();
+              response->success = true;
+              response->message = capture_path_;
+            } catch (const std::exception &error) {
+              response->message = error.what();
+            }
+          });
+      capture_stop_ = node->create_service<Trigger>(
+          "/riser/stop_capture", [this](const Trigger::Request::SharedPtr,
+                                        Trigger::Response::SharedPtr response) {
+            std::lock_guard lock(capture_mutex_);
+            if (!profile_.running()) {
+              response->message = "Full-rate capture is idle";
+              return;
+            }
+            const auto path = profile_.stop();
+            response->success = !path.empty();
+            response->message =
+                path.empty() ? "MCAP writer failed; inspect the launch log"
+                             : path;
+          });
+      capture_status_ = node->create_service<Trigger>(
+          "/riser/capture_status",
+          [this](const Trigger::Request::SharedPtr,
+                 Trigger::Response::SharedPtr response) {
+            std::lock_guard lock(capture_mutex_);
+            response->success = profile_.running();
+            response->message =
+                response->success ? capture_path_ : "Full-rate capture is idle";
+          });
+    }
+    const auto autostart = info_.hardware_parameters.find("capture_on_start");
+    if (autostart == info_.hardware_parameters.end() ||
+        autostart->second == "true")
+      start_capture();
+  }
+
+  void record_outputs(bool stopping) {
+    recording_shutdown_ = stopping;
+    const auto bottom = bottom_claim_.load();
+    const auto lateral = lateral_claim_.load();
+    pitch_claim_ = bottom;
+    ml_claim_ = lateral;
+    for (size_t i = 0; i < axes_.size(); ++i) {
+      const auto &axis = axes_[i];
+      auto &drive = drive_capture_[i];
+      const bool mapped =
+          axis.name == "bottom_motor"
+              ? bottom > Linear
+              : (axis.name == "hip_motor" || axis.name == "torso_motor") &&
+                    (lateral & MlCommand);
+      drive.velocity_claimed = axis.claimed_ && !mapped;
+      drive.calibrating = axis.calibrating;
+      drive.limit_blocked = axis.limit_blocked;
+      drive.controlword = EC_READ_U16(data_ + axis.cw_);
+      drive.target_velocity = EC_READ_S32(data_ + axis.target_);
+      drive.mode = EC_READ_S8(data_ + axis.mode_);
+    }
+    if (!wrench_capture_.empty() && wrench_capture_.back() != 1.)
+      std::fill(wrench_capture_.begin(), wrench_capture_.end() - 1, NAN);
   }
 
 public:
@@ -246,6 +430,15 @@ public:
           sensor.state_interfaces.size() != 1 ||
           sensor.state_interfaces[0].name != "discovered")
         return hardware_interface::CallbackReturn::ERROR;
+    }
+    if (!info.gpios.empty()) {
+      if (info.gpios.size() != 1 ||
+          info.gpios.front().name != "ankle_wrench_capture")
+        return hardware_interface::CallbackReturn::ERROR;
+      const auto &fields = info.gpios.front().command_interfaces;
+      if (fields.empty() || fields.back().name != "updated")
+        return hardware_interface::CallbackReturn::ERROR;
+      wrench_capture_.assign(fields.size(), NAN);
     }
     std::set<std::string> joint_names;
     const std::set<std::string> supported{"bottom_motor", "top_motor",
@@ -305,9 +498,8 @@ public:
       return hardware_interface::CallbackReturn::ERROR;
     return hardware_interface::CallbackReturn::SUCCESS;
   }
-  std::vector<hardware_interface::StateInterface>
-  export_state_interfaces() override {
-    std::vector<hardware_interface::StateInterface> result;
+  template <class Binding> std::vector<Binding> state_bindings() {
+    std::vector<Binding> result;
     for (auto &a : axes_)
       a.export_states(result);
     if (has_ml_) {
@@ -325,15 +517,24 @@ public:
       result.emplace_back(kFootplate, "reverse_limit", &pitch_.reverse_limit);
       result.emplace_back(kFootplate, "forward_limit", &pitch_.forward_limit);
     }
+    if (!wrench_capture_.empty())
+      result.emplace_back(info_.gpios.front().name, "active",
+                          &wrench_capture_active_);
     if (force_plates_) {
       elm_.export_states(result);
       result.emplace_back(info_.name, "read_time", &read_time_s_);
+      result.emplace_back(info_.name, "read_time_monotonic",
+                          &read_time_monotonic_s_);
     }
     for (size_t i = 0; i < info_.sensors.size(); ++i)
       if (!is_force_plate(info_.sensors[i].name))
         result.emplace_back(info_.sensors[i].name, "discovered",
                             &excluded_discovered_[i]);
     return result;
+  }
+  std::vector<hardware_interface::StateInterface>
+  export_state_interfaces() override {
+    return state_bindings<hardware_interface::StateInterface>();
   }
   std::vector<hardware_interface::CommandInterface>
   export_command_interfaces() override {
@@ -344,6 +545,11 @@ public:
                           &a.calibration_midpoint);
       result.emplace_back(a.name, "calibration_half_travel",
                           &a.calibration_half_travel);
+    }
+    for (size_t i = 0; i < wrench_capture_.size(); ++i) {
+      const auto &gpio = info_.gpios.front();
+      result.emplace_back(gpio.name, gpio.command_interfaces[i].name,
+                          &wrench_capture_[i]);
     }
     if (has_ml_)
       result.emplace_back(kMl, "velocity", &ml_.command);
@@ -358,6 +564,7 @@ public:
   hardware_interface::CallbackReturn
   on_configure(const rclcpp_lifecycle::State &) override {
     release();
+    shutdown_requested_ = shutdown_confirmed_ = false;
     try {
       position_scale_ = number("position_units_per_m");
       velocity_scale_ = number("velocity_units_per_m_s");
@@ -428,6 +635,21 @@ public:
         throw std::runtime_error("master activation failed");
       if (force_plates_ && !(elm_.data = ecrt_domain_data(elm_.domain)))
         throw std::runtime_error("Missing ELM3604 process data");
+      setup_capture();
+      if (auto node = get_node(); node && !shutdown_service_) {
+        shutdown_service_ = node->create_service<std_srvs::srv::Trigger>(
+            "/riser/prepare_shutdown",
+            [this](const std_srvs::srv::Trigger::Request::SharedPtr,
+                   std_srvs::srv::Trigger::Response::SharedPtr response) {
+              shutdown_requested_.store(true);
+              response->success = shutdown_confirmed_.load();
+              response->message = response->success
+                                      ? "Fresh PDOs confirm operation disabled "
+                                        "on every configured drive"
+                                      : "Waiting for operation-disabled PDOs "
+                                        "from every configured drive";
+            });
+      }
     } catch (const std::exception &e) {
       RCLCPP_ERROR(rclcpp::get_logger("riser_system"), "%s", e.what());
       release();
@@ -461,6 +683,8 @@ public:
     lateral_claim_ = 0;
     ml_valid_ = false;
     ml_.valid = 0.;
+    disabled_cycles_ = 0;
+    shutdown_confirmed_ = false;
     active_ = true;
     last_ = std::chrono::steady_clock::now();
     return hardware_interface::CallbackReturn::SUCCESS;
@@ -469,10 +693,11 @@ public:
   on_deactivate(const rclcpp_lifecycle::State &) override {
     if (data_)
       send(true);
+    shutdown_confirmed_ = false;
     elm_.clear();
     pitch_.read(false, 0, 0);
     pitch_valid_ = false;
-    read_time_s_ = NAN;
+    read_time_s_ = read_time_monotonic_s_ = NAN;
     bottom_claim_ = 0;
     lateral_claim_ = 0;
     ml_valid_ = false;
@@ -506,7 +731,8 @@ public:
   hardware_interface::return_type
   prepare_command_mode_switch(const std::vector<std::string> &start,
                               const std::vector<std::string> &stop) override {
-    if (!riser_kinematics::command_claim(start) ||
+    if ((shutdown_requested_.load() && !start.empty()) ||
+        !riser_kinematics::command_claim(start) ||
         !riser_kinematics::command_claim(stop))
       return hardware_interface::return_type::ERROR;
     const unsigned incoming = bottom_commands(start);
@@ -615,20 +841,40 @@ public:
     const double dt = std::chrono::duration<double>(interval).count();
     last_ = now;
     const int receive_result = ecrt_master_receive(master_);
-    const double acquired_s =
-        force_plates_ ? acquisition_clock_.now().seconds() : 0.;
+    const bool profiling = profile_.running();
+    const auto acquired = (force_plates_ || profiling)
+                              ? acquisition_clock_.now()
+                              : rclcpp::Time(0, 0, RCL_SYSTEM_TIME);
+    const auto acquired_monotonic = profiling
+                                        ? CycleProfile::Clock::now()
+                                        : CycleProfile::Clock::time_point{};
+    // The synchronous wrench controller sets this marker only after a
+    // complete update. A deactivated controller leaves no fresh snapshot.
+    if (!wrench_capture_.empty()) {
+      wrench_capture_active_ = profiling ? 1. : 0.;
+      wrench_capture_.back() = 0.;
+    }
     const int process_result = ecrt_domain_process(domain_);
     ec_domain_state_t domain{};
     const int domain_result = ecrt_domain_state(domain_, &domain);
     if (force_plates_) {
-      elm_.read(!time_result && !receive_result);
-      if (elm_.valid)
-        read_time_s_ = acquired_s;
+      elm_.read(!time_result && !receive_result, profiling);
+      if (elm_.valid) {
+        read_time_s_ = acquired.seconds();
+        read_time_monotonic_s_ =
+            std::chrono::duration<double>(now.time_since_epoch()).count();
+      }
     }
+    int slave_errors = 0;
     for (auto &a : axes_) {
       const double previous_position = a.position_;
       ec_slave_config_state_t slave{};
       const int slave_result = ecrt_slave_config_state(a.slave_, &slave);
+      if (profiling) {
+        slave_al_state_[&a - axes_.data()] =
+            slave_result ? NAN : slave.al_state;
+        slave_errors |= !!slave_result;
+      }
       const bool io_ok = !time_result && !receive_result && !process_result &&
                          !domain_result && !slave_result;
       a.read(data_, io_ok, slave, domain, interval, dt, cycle_ns_,
@@ -667,13 +913,51 @@ public:
       ml_.read();
       ml_valid_ = ml_.valid == 1.;
     }
+    if (shutdown_requested_.load()) {
+      // Confirm only after a stop has been staged and sent by write().
+      const bool off =
+          std::all_of(axes_.begin(), axes_.end(), [](const auto &a) {
+            return a.feedback_valid &&
+                   !(static_cast<uint16_t>(a.statusword) & 0x0004);
+          });
+      if (!off)
+        disabled_cycles_ = 0;
+      shutdown_confirmed_ = disabled_cycles_ >= kDisabledConfirmationCycles;
+    }
+    if (profiling) {
+      motor_wkc_ = domain_result ? NAN : domain.working_counter;
+      motor_wc_state_ =
+          domain_result ? NAN : static_cast<double>(domain.wc_state);
+      read_errors_ = (!!time_result) | ((!!receive_result) << 1) |
+                     ((!!process_result) << 2) | ((!!domain_result) << 3) |
+                     (slave_errors << 4);
+      profile_.read(now, interval, acquired.nanoseconds(), acquired_monotonic);
+    }
     return hardware_interface::return_type::OK;
   }
   hardware_interface::return_type write(const rclcpp::Time &,
                                         const rclcpp::Duration &) override {
     if (!active_)
       return hardware_interface::return_type::OK;
-    send(false);
+    const bool profiling = profile_.running();
+    const auto entry = profiling ? CycleProfile::Clock::now()
+                                 : CycleProfile::Clock::time_point{};
+    const bool stopping = shutdown_requested_.load();
+    if (profiling)
+      profile_.commands();
+    const int errors = send(stopping);
+    if (profiling) {
+      record_outputs(stopping);
+      profile_.write(entry, errors);
+    }
+    if (stopping) {
+      if (errors & kMotorWriteErrors) {
+        disabled_cycles_ = 0;
+        shutdown_confirmed_ = false;
+      } else if (disabled_cycles_ < kDisabledConfirmationCycles) {
+        ++disabled_cycles_;
+      }
+    }
     return hardware_interface::return_type::OK;
   }
 };

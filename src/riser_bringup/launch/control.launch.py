@@ -37,6 +37,10 @@ def setup(context):
                 PythonLaunchDescriptionSource(str(launch)),
                 launch_arguments={
                     "drive_backend": "real",
+                    "commissioning_disabled": LaunchConfiguration("commissioning_disabled"),
+                    "profile_dir": LaunchConfiguration("profile_dir"),
+                    "capture_on_start": LaunchConfiguration("capture_on_start"),
+                    "force_plates": LaunchConfiguration("force_plates"),
                     "enabled_axes": selection,
                     "coordinates_file": LaunchConfiguration("coordinates_file"),
                     "pendulum_mode": LaunchConfiguration("pendulum_mode"),
@@ -45,6 +49,8 @@ def setup(context):
                 }.items(),
             ),
         ]
+    if LaunchConfiguration("profile_dir").perform(context):
+        raise ValueError("profile_dir requires backend:=ethercat")
     mode = LaunchConfiguration("command_mode").perform(context)
     human = LaunchConfiguration("human").perform(context) == "true"
     if human and backend != "gazebo":
@@ -353,6 +359,20 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "headless", default_value="false", choices=["true", "false"]
+            ),
+            DeclareLaunchArgument(
+                "commissioning_disabled", default_value="1", choices=["0", "1"]
+            ),
+            DeclareLaunchArgument(
+                "force_plates", default_value="false", choices=["true", "false"],
+                description="Enable EtherCAT ELM acquisition.",
+            ),
+            DeclareLaunchArgument(
+                "profile_dir", default_value="",
+                description="Write per-cycle EtherCAT MCAP bags under this directory.",
+            ),
+            DeclareLaunchArgument(
+                "capture_on_start", default_value="true", choices=["true", "false"]
             ),
             DeclareLaunchArgument("force_plate_rate", default_value="1000"),
             DeclareLaunchArgument(

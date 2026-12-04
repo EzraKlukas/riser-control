@@ -24,6 +24,7 @@ from rclpy.parameter_client import AsyncParameterClient
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rosbag2_interfaces.srv import IsPaused
 from std_msgs.msg import String
+from std_srvs.srv import Trigger
 
 from riser_motion.srv import Jog
 
@@ -63,6 +64,7 @@ class Console(W.QWidget):
         self.previewed = None
         self.pending_preview = None
         self.gazebo = False
+        self.commissioning_disabled = False
         self.node = Node("g5_operator")
         self.executor = rclpy.executors.SingleThreadedExecutor()
         self.executor.add_node(self.node)
@@ -129,18 +131,33 @@ class Console(W.QWidget):
         self.record_state = W.QLabel()
         self.recorder = self.node.create_client(IsPaused, "/rosbag2_recorder/is_paused")
         self.pause_future = None
+        self.capture_state = W.QLabel()
+        self.capture_status = self.node.create_client(Trigger, "/riser/capture_status")
+        self.capture_future = None
+        self.wrench_status = W.QLabel("Awaiting feedback")
+        self.last_wrench = None
         self.topics = self.field(
             data, "Record / export topics" if self.host else "Bag plot topics",
             "/dynamic_joint_states",
         )
         if self.host:
-            data.addRow("Recorder", self.record_state)
+            data.addRow("ROS topic recorder", self.record_state)
+            data.addRow("Full-rate EtherCAT", self.capture_state)
+            data.addRow("Ankle wrench", self.wrench_status)
+            self.buttons(data, {
+                "Start full-rate capture": lambda: self.capture_action("capture-start"),
+                "Stop full-rate capture": lambda: self.capture_action("capture-stop"),
+            })
             self.desc = self.field(data, "Trial description", "")
             self.trial = self.field(data, "Finalized trial name", "")
             self.buttons(
                 data,
-                {k.title(): lambda k=k: self.trial_action(k)
-                 for k in ("start", "pause", "resume", "stop", "list", "verify", "export")},
+                {
+                    "Start ROS topics": lambda: self.trial_action("start"),
+                    "Stop ROS topics": lambda: self.trial_action("stop"),
+                    **{k.title(): lambda k=k: self.trial_action(k)
+                       for k in ("pause", "resume", "list", "verify", "export")},
+                },
             )
         self.buttons(
             data,
@@ -162,6 +179,8 @@ class Console(W.QWidget):
                 "Open local bag in PlotJuggler": self.open_bag,
             },
         )
+        self.inhibit_status = W.QLabel()
+        motion.addRow("G5 motion inhibit", self.inhibit_status)
         self.graph = W.QPlainTextEdit(readOnly=True)
         system.addRow(self.graph)
         self.controller = self.field(system, "Controller", "motor_profile")
@@ -186,7 +205,7 @@ class Console(W.QWidget):
             system,
             {
                 "Select pendulum": self.select_pendulum,
-                "Torque delay (ms)": lambda: self.select_pendulum("torque_delay_ms"),
+                "Torque delay (whole ms)": lambda: self.select_pendulum("torque_delay_ms"),
                 "Start balancing": lambda: self.pendulum_service("activate_pendulum"),
                 "Return home": lambda: self.pendulum_service("return_to_home"),
                 "Home position (rad)": lambda: self.select_pendulum("home_position_rad"),
@@ -212,6 +231,12 @@ class Console(W.QWidget):
             DynamicJointState,
             "/g5_plot/dynamic_joint_states",
             self.feedback,
+            qos_profile_sensor_data,
+        )
+        self.node.create_subscription(
+            DynamicJointState,
+            "/ankle_wrench_plot_broadcaster/dynamic_joint_states",
+            self.wrench_feedback,
             qos_profile_sensor_data,
         )
         self.node.create_subscription(
@@ -280,6 +305,11 @@ class Console(W.QWidget):
             return
         self.hw = {p.get("name"): p.text for p in hw.findall("param")}
         self.real = hw.findtext("plugin") == "riser_hardware/RiserSystem"
+        self.commissioning_disabled = (
+            self.real and self.hw.get("commissioning_disabled", "1") == "1"
+        )
+        status = "Inhibited" if self.commissioning_disabled else "Motion permitted"
+        self.inhibit_status.setText(status if self.real else "Simulation")
         self.gazebo = hw.findtext("plugin") == "riser_gazebo/AngularSystem"
         self.rings = {
             k.removesuffix("_position"): int(v, 0)
@@ -306,6 +336,12 @@ class Console(W.QWidget):
             if n.endswith("_excluded")
         }
         self.update_axes()
+
+    def wrench_feedback(self, message):
+        if "ankle_wrench" in message.joint_names:
+            sample = message.interface_values[message.joint_names.index("ankle_wrench")]
+            values = dict(zip(sample.interface_names, sample.values))
+            self.last_wrench = time.monotonic(), values.get("valid") == 1
 
     def update_axes(self, description_changed=False):
         axes = {
@@ -406,6 +442,10 @@ class Console(W.QWidget):
         nodes = self.node.get_node_names_and_namespaces()
         self.poll_parameter()
         self.poll_caps()
+        if self.last_wrench and time.monotonic() - self.last_wrench[0] < 0.5:
+            self.wrench_status.setText("Valid" if self.last_wrench[1] else "Invalid")
+        else:
+            self.wrench_status.setText("Awaiting feedback")
         if self.recorder.service_is_ready():
             if self.pause_future is None or self.pause_future.done():
                 if self.pause_future and self.pause_future.result():
@@ -416,6 +456,17 @@ class Console(W.QWidget):
         else:
             self.record_state.setText("Recorder unavailable")
             self.pause_future = None
+        if self.capture_status.service_is_ready():
+            if self.capture_future is None or self.capture_future.done():
+                if self.capture_future and self.capture_future.result():
+                    result = self.capture_future.result()
+                    self.capture_state.setText(
+                        "Recording " + Path(result.message).name if result.success else result.message
+                    )
+                self.capture_future = self.capture_status.call_async(Trigger.Request())
+        else:
+            self.capture_state.setText("Unavailable")
+            self.capture_future = None
         for key, client, req in [
             ("controllers", self.controllers, ListControllers.Request()),
             ("interfaces", self.interfaces, ListHardwareInterfaces.Request()),
@@ -694,6 +745,8 @@ class Console(W.QWidget):
 
     def jog(self, cancel, preview=None):
         self.require_backend()
+        if self.commissioning_disabled and not cancel and not preview:
+            raise ValueError("G5 motion is inhibited by this launch")
         axis = self.axis.currentText()
         name = self.profile_name()
         if not name:
@@ -760,12 +813,10 @@ class Console(W.QWidget):
         axis = self.axis.currentText()
         if self.is_angular():
             raise ValueError("Select a linear motor for G5 maintenance")
-        if getattr(self, "real", None) is False:
-            raise ValueError("Physical drive actions are unavailable on a mock graph")
-        hw = getattr(self, "hw", {})
-        if not hw and axis == "bottom_motor":
-            return ["0", "0", "0"]
-        return [hw["master_index"], str(self.rings[axis]), hw[axis + "_serial"]]
+        master = self.maintenance_master()
+        if axis not in self.rings or axis + "_serial" not in self.hw:
+            raise ValueError("Select a commissioned G5 axis")
+        return [master, str(self.rings[axis]), self.hw[axis + "_serial"]]
 
     def clear_fault(self):
         self.remote(
@@ -868,11 +919,28 @@ class Console(W.QWidget):
     def rebuild(self):
         self.maintenance("--package", self.package.text())
 
+    def capture_action(self, action):
+        if not getattr(self, "real", False):
+            raise ValueError("Connect to the EtherCAT robot for full-rate capture")
+
+        def select(text):
+            lines = text.strip().splitlines()
+            if lines and lines[-1].startswith("ethercat_") and "/" not in lines[-1]:
+                self.trial.setText(lines[-1])
+
+        self.remote(
+            ["ros2", "run", "riser_motion", "g5_trial", action],
+            select if action == "capture-stop" else None,
+        )
+
     def trial_action(self, k):
         args = (
             [self.desc.text(), *self.topics.text().split()]
             if k == "start"
-            else [self.trial.text(), *self.topics.text().split()]
+            else [self.trial.text(), *(
+                ["/riser/ethercat_cycle"] if self.trial.text().startswith("ethercat_")
+                else self.topics.text().split()
+            )]
             if k == "export"
             else [self.trial.text()]
             if k == "verify"
@@ -912,16 +980,17 @@ class Console(W.QWidget):
             self, "Select transferred bag", "", "ROS bag (*.mcap *.db3 metadata.yaml)"
         )
         if path:
-            from pathlib import Path
-
+            bag = Path(path).parent
+            topics = (["/riser/ethercat_cycle"] if bag.name.startswith("ethercat_")
+                      else self.topics.text().split())
             self.run(
                 [
                     "ros2",
                     "run",
                     "riser_motion",
                     "g5_plot_trial",
-                    str(Path(path).parent),
-                    *self.topics.text().split(),
+                    str(bag),
+                    *topics,
                 ]
             )
 
