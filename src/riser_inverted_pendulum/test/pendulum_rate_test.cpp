@@ -6,6 +6,7 @@ int main() {
   constexpr double test_rate_limit = 0.02;
   logic::Parameters parameters;
   parameters.max_rate_rad_s = test_rate_limit;
+  parameters.time_torque_damping_s = 0.;
   logic::Configuration settings;
   parameters.mass = 0.;
   if (!logic::InvertedPendulumLogic::prepare(parameters, settings))
@@ -55,8 +56,11 @@ int main() {
     return 1;
 
   for (const double side : {-1., 1.}) {
+    const double home = side * .01;
+    settings.home_position_rad = home;
+    model.apply(settings, test_rate_limit);
     model.deactivate();
-    if (model.set_state(logic::RETURN_TO_VERTICAL) ||
+    if (model.set_state(logic::RETURN_TO_HOME) ||
         model.set_state(logic::PENDULUM_ACTIVE) || model.activate() ||
         !model.set_state(logic::PENDULUM_ACTIVE))
       return 2;
@@ -65,8 +69,8 @@ int main() {
     inputs.ankle_wrench.T_x = side * 40.;
     const auto outward = model.update(inputs, 3., .1);
     if (outward.error || side * outward.velocity_command != test_rate_limit ||
-        !model.set_state(logic::RETURN_TO_VERTICAL) ||
-        model.set_state(logic::RETURN_TO_VERTICAL) ||
+        !model.set_state(logic::RETURN_TO_HOME) ||
+        model.set_state(logic::RETURN_TO_HOME) ||
         model.set_state(logic::PENDULUM_ACTIVE))
       return 2;
     const auto braking = model.update(inputs, 3.01, .01);
@@ -84,21 +88,88 @@ int main() {
     if (model.update(inputs, 3.03, .01).velocity_command != 0.)
       return 3;
 
-    inputs.angle = {side * .04, 0.};
+    inputs.angle = {home + side * .04, 0.};
     const auto returning = model.update(inputs, 3.28, .25);
     if (returning.error ||
         std::abs(returning.velocity_command + side * test_rate_limit / 2.) > 1e-12)
       return 4;
-    inputs.angle.position = side * .005;
+    inputs.angle.position = home + side * .005;
     const auto approach = model.update(inputs, 3.53, .25);
     if (approach.error ||
         std::abs(approach.velocity_command + side * test_rate_limit / 2.) > 1e-12)
       return 4;
-    inputs.angle = {0., 0.};
+    inputs.angle = {home, 0.};
     if (model.update(inputs, 3.54, .01).velocity_command != 0. ||
         model.update(inputs, 3.55, .01).velocity_command != 0. ||
         !model.set_state(logic::PENDULUM_ACTIVE) ||
         side * model.update(inputs, 3.56, .01).velocity_command <= 0.)
       return 4;
   }
+
+  logic::InvertedPendulumLogic delayed;
+  parameters.gravity = 0.;
+  parameters.max_rate_rad_s = 1.;
+  parameters.torque_delay_ms = 1000;
+  if (logic::InvertedPendulumLogic::prepare(parameters, settings))
+    return 5;
+  delayed.apply(settings, 1.);
+  if (delayed.activate())
+    return 5;
+  inputs = {};
+  const auto delay_tick = [&](double stamp, double torque) {
+    inputs.ankle_wrench = {torque, 0., stamp, true};
+    return delayed.update(inputs, stamp, .001);
+  };
+  constexpr double epoch = 1796333400.;
+  // Fill more than the ring capacity while the controller holds position.
+  for (int i = 0; i < 3000; ++i) {
+    const double torque = i == 2000 ? settings.inertia : -settings.inertia;
+    if (delay_tick(epoch + i * .001, torque).velocity_command != 0.)
+      return 5;
+  }
+  if (!delayed.set_state(logic::PENDULUM_ACTIVE))
+    return 5;
+  const auto oldest_torque = delay_tick(epoch + 3., -settings.inertia);
+  if (oldest_torque.error || std::abs(oldest_torque.velocity_command - .001) > 1e-12)
+    return 5;
+  settings.torque_delay_ms = 0;
+  delayed.apply(settings, 1.);
+  if (std::abs(delay_tick(epoch + 3.001, -settings.inertia).velocity_command) > 1e-12)
+    return 5;
+  delayed.deactivate();
+  settings.torque_delay_ms = 1000;
+  delayed.apply(settings, 1.);
+  if (delayed.activate() || !delayed.set_state(logic::PENDULUM_ACTIVE))
+    return 5;
+  const auto warming_up = delay_tick(epoch + 3.002, settings.inertia);
+  if (warming_up.error || warming_up.velocity_command != 0.)
+    return 5;
+  if (delay_tick(epoch + 4., -settings.inertia).velocity_command != 0. ||
+      std::abs(delay_tick(epoch + 4.002, -settings.inertia).velocity_command -
+               .001) > 1e-12)
+    return 5;
+  inputs.ankle_wrench.valid = false;
+  if (!delayed.update(inputs, 5., .001).error)
+    return 5;
+
+  logic::InvertedPendulumLogic ramped;
+  settings.time_torque_damping_s = .004;
+  settings.torque_delay_ms = 0;
+  ramped.apply(settings, 1.);
+  if (ramped.activate() || !ramped.set_state(logic::PENDULUM_ACTIVE))
+    return 6;
+  inputs.ankle_wrench = {settings.inertia, 0., 5., true};
+  double rate_before = 0.;
+  for (const double gain : {0., .1464466094067262, .5, .8535533905932737, 1., 1.}) {
+    const auto result = ramped.update(inputs, 5., .001);
+    if (result.error ||
+        std::abs(result.velocity_command - rate_before - gain * .001) > 1e-12)
+      return 6;
+    rate_before = result.velocity_command;
+  }
+  if (!ramped.set_state(logic::RETURN_TO_HOME) ||
+      ramped.update(inputs, 5., .001).velocity_command != 0. ||
+      !ramped.set_state(logic::PENDULUM_ACTIVE) ||
+      ramped.update(inputs, 5., .001).velocity_command != 0.)
+    return 6;
 }

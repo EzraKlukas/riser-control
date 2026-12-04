@@ -18,6 +18,7 @@ int main(int argc, char **argv) {
       rclcpp::Parameter("upper_pendulum_angle_rad", .06),
       rclcpp::Parameter("hard_lower_angle_rad", -.20),
       rclcpp::Parameter("hard_upper_angle_rad", .21),
+      rclcpp::Parameter("time_torque_damping_s", 0.),
   });
   params.robot_description = R"(<robot name="balance_test">
     <link name="base"/><link name="board"/>
@@ -93,7 +94,7 @@ int main(int argc, char **argv) {
   auto start = client_node->create_client<std_srvs::srv::Trigger>(
       "/balance_mode_test/activate_pendulum");
   auto recenter = client_node->create_client<std_srvs::srv::Trigger>(
-      "/balance_mode_test/return_to_vertical");
+      "/balance_mode_test/return_to_home");
   rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(client_node);
   executor.add_node(node->get_node_base_interface());
@@ -154,6 +155,22 @@ int main(int argc, char **argv) {
   values[5] = 2.;
   if (tick() != Result::OK || rate >= 0.)
     return 10;
+  const auto set_home = [&](double angle) {
+    return node->set_parameter(rclcpp::Parameter("home_position_rad", angle))
+        .successful;
+  };
+  values[0] = .03;
+  if (set_home(.07) || set_home(NAN) || !set_home(.045) ||
+      !trigger(recenter) || set_home(.02) || tick() != Result::OK ||
+      rate <= 0. || set_home(.02) || trigger(start))
+    return 17;
+  values[0] = .045;
+  if (tick() != Result::OK || rate != 0. || !set_home(.02) ||
+      tick() != Result::OK || rate != 0. || !trigger(start) ||
+      tick() != Result::OK || rate >= 0.)
+    return 18;
+  if (!set_home(.05))
+    return 18;
   if (controller.on_deactivate(lifecycle) != Callback::SUCCESS)
     return 10;
   controller.release_interfaces();
@@ -178,6 +195,16 @@ int main(int argc, char **argv) {
   values[0] = 0.;
   if (tick() != Result::OK || rate != 0. || !trigger(start))
     return 15;
+  if (node->set_parameter(rclcpp::Parameter("torque_delay_ms", 1001)).successful ||
+      node->set_parameter(rclcpp::Parameter("torque_delay_ms", -1)).successful ||
+      !node->set_parameter(rclcpp::Parameter("torque_delay_ms", 2)).successful)
+    return 16;
+  values[5] = -2.;
+  values[6] = 1.002;
+  if (tick() != Result::OK || rate <= 0. ||
+      !node->set_parameter(rclcpp::Parameter("torque_delay_ms", 0)).successful ||
+      tick() != Result::OK || rate >= 0.)
+    return 16;
   values[2] = 0.;
   if (tick() != Result::ERROR || rate != 0.)
     return 16;

@@ -20,7 +20,10 @@ const std::vector<std::string> ModelParameters{"lower_pendulum_angle_rad",
                                                "max_rate_rad_s",
                                                "is_male",
                                                "hard_lower_angle_rad",
-                                               "hard_upper_angle_rad"};
+                                               "hard_upper_angle_rad",
+                                               "time_torque_damping_s",
+                                               "torque_delay_ms",
+                                               "home_position_rad"};
 
 logic::Parameters
 model_parameters(const std::vector<rclcpp::Parameter> &current,
@@ -44,6 +47,9 @@ model_parameters(const std::vector<rclcpp::Parameter> &current,
   parameters.is_male = values[7].as_bool();
   parameters.hard_lower_angle_rad = values[8].as_double();
   parameters.hard_upper_angle_rad = values[9].as_double();
+  parameters.time_torque_damping_s = values[10].as_double();
+  parameters.torque_delay_ms = values[11].as_int();
+  parameters.home_position_rad = values[12].as_double();
   return parameters;
 }
 
@@ -109,6 +115,9 @@ Callback InvertedPendulumController::on_init() {
     const logic::Parameters defaults;
     auto_declare<std::string>("mode", "footplate");
     auto_declare<std::string>("read_time_interface", "");
+    auto_declare("time_torque_damping_s", defaults.time_torque_damping_s);
+    auto_declare("torque_delay_ms", defaults.torque_delay_ms);
+    auto_declare("home_position_rad", defaults.home_position_rad);
     auto_declare("lower_pendulum_angle_rad", defaults.lower_pendulum_angle_rad);
     auto_declare("upper_pendulum_angle_rad", defaults.upper_pendulum_angle_rad);
     auto_declare("viscosity", defaults.viscosity);
@@ -128,6 +137,10 @@ Callback InvertedPendulumController::on_init() {
             if (name == "hard_lower_angle_rad" ||
                 name == "hard_upper_angle_rad") {
               result.reason = "Set hard angles in the startup parameters";
+              return result;
+            }
+            if (name == "home_position_rad" && logic_.returning_home()) {
+              result.reason = "Home position cannot change during a return";
               return result;
             }
             // parameters controlling which interfaces we're controlling will
@@ -161,11 +174,11 @@ Callback InvertedPendulumController::on_init() {
                 middle_slot_.exchange(write_slot_ | Pending) & ~Pending;
           }
         });
-    return_to_vertical_ = get_node()->create_service<std_srvs::srv::Trigger>(
-        "~/return_to_vertical",
+    return_to_home_ = get_node()->create_service<std_srvs::srv::Trigger>(
+        "~/return_to_home",
         [this](std_srvs::srv::Trigger::Request::SharedPtr,
                std_srvs::srv::Trigger::Response::SharedPtr response) {
-          response->success = logic_.set_state(logic::RETURN_TO_VERTICAL);
+          response->success = logic_.set_state(logic::RETURN_TO_HOME);
         });
     activate_pendulum_ = get_node()->create_service<std_srvs::srv::Trigger>(
         "~/activate_pendulum",
@@ -394,8 +407,10 @@ Result InvertedPendulumController::update(const rclcpp::Time &time,
     dt = acquired - previous_read_time_s_;
     previous_read_time_s_ = acquired;
   }
+  // Observe the request first so its preceding parameter changes are applied.
+  const auto requested = logic_.requested_state();
   apply_pending_configuration();
-  const auto result = logic_.update(inputs, time.seconds(), dt);
+  const auto result = logic_.update(inputs, time.seconds(), dt, requested);
   // translate commands back from abstracted logic to ros2 command interfaces.
   if (!send_command(result.velocity_command)) {
     RCLCPP_ERROR(get_node()->get_logger(), "Could not send velocity command.");

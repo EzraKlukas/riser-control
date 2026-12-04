@@ -5,15 +5,20 @@
 #include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <optional>
 
 namespace riser_inverted_pendulum_controller::logic {
 
 inline constexpr double Unavailable = std::numeric_limits<double>::quiet_NaN();
+inline constexpr std::int64_t MaxTorqueDelayMs = 1000;
 
 // will expand, sub state-machines as necessary.
 // services the main mechanism for switching between states.
-enum PendulumState { INACTIVE, VERTICAL, PENDULUM_ACTIVE, RETURN_TO_VERTICAL };
+enum PendulumState {
+  INACTIVE, HOLDING, PENDULUM_ACTIVE, RETURN_TO_HOME, RETURN_TO_NEUTRAL
+};
 
 struct TorqueSample {
   double T_x, T_y, sample_time_s = Unavailable;
@@ -44,11 +49,13 @@ struct Parameters {
   double max_rate_rad_s = 0.1; // Zero uses the robot model cap.
   double lower_pendulum_angle_rad = -0.02, upper_pendulum_angle_rad = 0.02;
   double hard_lower_angle_rad = -0.18, hard_upper_angle_rad = 0.18;
+  double home_position_rad = 0.;
+  double time_torque_damping_s = 1.0;
+  std::int64_t torque_delay_ms = 0;
   bool is_male = true; // for gender-based constants.
   // to add and implement later: inertia gain, footplate scaling, backboard
   // scaling, ml scaling, b scaling, halt-based params, ankle width,
-  // stance width, soft upper and lower limits, load stiffness gain, delay_AP,
-  // delay_ML
+  // stance width, soft upper and lower limits, load stiffness gain
 };
 
 struct Configuration {
@@ -60,6 +67,9 @@ struct Configuration {
   double com_height = 0.; // relative to floor
   double lower_pendulum_angle_rad = -0.02, upper_pendulum_angle_rad = 0.02;
   double hard_lower_angle_rad = -0.18, hard_upper_angle_rad = 0.18;
+  double home_position_rad = 0.;
+  double time_torque_damping_s = 1.0;
+  std::int64_t torque_delay_ms = 0;
 
   bool ml = true;
   bool ap = true;
@@ -80,11 +90,19 @@ public:
         !std::isfinite(p.upper_pendulum_angle_rad) ||
         p.lower_pendulum_angle_rad >= 0 || p.upper_pendulum_angle_rad <= 0)
       return "Pendulum angle limits must be finite and straddle zero";
+    if (!std::isfinite(p.home_position_rad) ||
+        p.home_position_rad < p.lower_pendulum_angle_rad ||
+        p.home_position_rad > p.upper_pendulum_angle_rad)
+      return "Home position must be within the pendulum angle limits";
     if (!std::isfinite(p.hard_lower_angle_rad) ||
         !std::isfinite(p.hard_upper_angle_rad) ||
         p.hard_lower_angle_rad >= p.lower_pendulum_angle_rad ||
         p.hard_upper_angle_rad <= p.upper_pendulum_angle_rad)
       return "Hard angle limits must be finite and outside the soft limits";
+    if (!std::isfinite(p.time_torque_damping_s) || p.time_torque_damping_s < 0.)
+      return "Torque damping time must be nonnegative";
+    if (p.torque_delay_ms < 0 || p.torque_delay_ms > MaxTorqueDelayMs)
+      return "Torque delay must be between 0 and 1000 ms";
     if (!std::isfinite(p.mass) || p.mass <= 0.)
       return "Mass must be positive and finite";
 
@@ -96,6 +114,9 @@ public:
     next.upper_pendulum_angle_rad = p.upper_pendulum_angle_rad;
     next.hard_lower_angle_rad = p.hard_lower_angle_rad;
     next.hard_upper_angle_rad = p.hard_upper_angle_rad;
+    next.home_position_rad = p.home_position_rad;
+    next.time_torque_damping_s = p.time_torque_damping_s;
+    next.torque_delay_ms = p.torque_delay_ms;
     next.com_height = (p.is_male ? 0.56 : 0.54) * p.height;
     next.inertia = (p.is_male ? 0.35 : 0.33) * p.mass * (p.height * p.height);
     if (!std::isfinite(next.inertia) || next.inertia <= 0.)
@@ -112,8 +133,7 @@ public:
 
   bool set_state(PendulumState state) {
     auto current = requested_state_.load();
-    if (current == INACTIVE || current == state ||
-        current == RETURN_TO_VERTICAL)
+    if (current == INACTIVE || current == state || is_returning(current))
       return false;
     return requested_state_.compare_exchange_strong(current, state);
   }
@@ -122,13 +142,19 @@ public:
     if (configuration_.max_rate_rad_s <= 0.)
       return "Logic has not been configured";
     rate_command_rad_s_ = 0.;
+    state_seconds_s = 0.;
+    torque_history_.fill({});
+    torque_next_ = torque_count_ = 0;
     active_ = true;
-    state_ = VERTICAL;
-    requested_state_.store(VERTICAL);
+    state_ = HOLDING;
+    requested_state_.store(HOLDING);
     return nullptr;
   }
 
   const Configuration &configuration() const { return configuration_; }
+
+  PendulumState requested_state() const { return requested_state_.load(); }
+  bool returning_home() const { return is_returning(requested_state()); }
 
   void deactivate() {
     requested_state_.store(INACTIVE);
@@ -136,6 +162,11 @@ public:
   }
 
   UpdateResult update(const Inputs &inputs, double time_s, double period_s) {
+    return update(inputs, time_s, period_s, requested_state());
+  }
+
+  UpdateResult update(const Inputs &inputs, double time_s, double period_s,
+                      PendulumState requested) {
     UpdateResult result;
     if (!active_ || !inputs.ankle_wrench.valid ||
         !std::isfinite(inputs.ankle_wrench.T_x) ||
@@ -150,20 +181,30 @@ public:
 
     constexpr double soft_limit_width = 0.0174; // rad (~1 deg)
     constexpr double damping_gain = 15.0;       // 1/s
+    constexpr double pi = 3.14159265358979232846;
     const double theta = inputs.angle.position;
     const double omega = inputs.angle.velocity;
-    const double tau_x = inputs.ankle_wrench.T_x;
+    store_torque(inputs.ankle_wrench);
 
-    if (inputs.separation_limit && requested_state_.load() == PENDULUM_ACTIVE)
-      set_state(RETURN_TO_VERTICAL);
-    const auto requested = requested_state_.load();
+    if (inputs.separation_limit && requested == PENDULUM_ACTIVE &&
+        set_state(RETURN_TO_NEUTRAL))
+      requested = RETURN_TO_NEUTRAL;
     if (state_ != requested) {
       state_ = requested;
-      return_elapsed_s_ = 0.;
+      state_seconds_s = 0.;
+      if (is_returning(state_))
+        return_target_rad_ = state_ == RETURN_TO_HOME ? c.home_position_rad : 0.;
     }
 
     switch (state_) {
     case PENDULUM_ACTIVE: {
+      const auto torque = delayed_torque(c.torque_delay_ms);
+      if (!torque) {
+        rate_command_rad_s_ = 0.;
+        break;
+      }
+      const double tau_x = *torque;
+
       // Signed angular displacement beyond the permitted range.
       const double theta_b = std::clamp(theta, c.lower_pendulum_angle_rad,
                                         c.upper_pendulum_angle_rad);
@@ -172,9 +213,19 @@ public:
       const double alpha = std::abs(excess) / soft_limit_width;
       // std::clamp(std::abs(excess) / soft_limit_width, 0.0, 1.0);
 
+      double torque_transition_gain = 1.0;
+
+      // Ramp in the measured torque when entering pendulum control.
+      if (state_seconds_s < c.time_torque_damping_s) {
+        torque_transition_gain =
+            (1 - std::cos(pi * state_seconds_s / c.time_torque_damping_s)) / 2;
+      }
+      state_seconds_s += period_s;
+
       // Attenuate user torque only when directed outward.
       const double torque_user =
-          excess * tau_x > 0.0 ? (1.0 - alpha) * tau_x : tau_x;
+          torque_transition_gain *
+          (excess * tau_x > 0.0 ? (1.0 - alpha) * tau_x : tau_x);
 
       const double torque_damping = -damping_gain * c.inertia * omega;
       // excess * omega > 0.0 ? -damping_gain * c.inertia * omega : 0.0;
@@ -204,11 +255,12 @@ public:
       break;
     }
     case INACTIVE:
-    case VERTICAL:
+    case HOLDING:
       rate_command_rad_s_ = 0.;
       break;
-    case RETURN_TO_VERTICAL:
-      return_to_vertical(theta, omega, period_s);
+    case RETURN_TO_HOME:
+    case RETURN_TO_NEUTRAL:
+      return_to_position(theta, omega, period_s);
       break;
     }
 
@@ -222,37 +274,85 @@ public:
   }
 
 private:
-  void return_to_vertical(double theta, double omega, double dt) {
+  static bool is_returning(PendulumState state) {
+    return state == RETURN_TO_HOME || state == RETURN_TO_NEUTRAL;
+  }
+
+  struct TimedTorque {
+    double time_s = 0., torque = 0.;
+  };
+
+  void store_torque(const TorqueSample &sample) {
+    const auto capacity = torque_history_.size();
+    auto &newest = torque_history_[(torque_next_ + capacity - 1) % capacity];
+    if (torque_count_ && sample.sample_time_s == newest.time_s) {
+      newest.torque = sample.T_x;
+      return;
+    }
+    if (torque_count_ && sample.sample_time_s < newest.time_s)
+      torque_count_ = 0;
+    torque_history_[torque_next_] = {sample.sample_time_s, sample.T_x};
+    torque_next_ = (torque_next_ + 1) % capacity;
+    torque_count_ = std::min(torque_count_ + 1, capacity);
+  }
+
+  std::optional<double> delayed_torque(std::int64_t delay_ms) const {
+    const auto capacity = torque_history_.size();
+    const auto oldest = (torque_next_ + capacity - torque_count_) % capacity;
+    const auto &newest =
+        torque_history_[(torque_next_ + capacity - 1) % capacity];
+    if (delay_ms == 0)
+      return newest.torque;
+    // Allow one ULP for rounding when subtracting the delay from a ROS stamp.
+    const double cutoff =
+        std::nextafter(newest.time_s - delay_ms * 0.001,
+                       std::numeric_limits<double>::infinity());
+    std::size_t first = 0, last = torque_count_;
+    while (first < last) {
+      const auto middle = first + (last - first) / 2;
+      if (torque_history_[(oldest + middle) % capacity].time_s <= cutoff)
+        first = middle + 1;
+      else
+        last = middle;
+    }
+    if (first == 0)
+      return std::nullopt;
+    return torque_history_[(oldest + first - 1) % capacity].torque;
+  }
+
+  void return_to_position(double theta, double omega, double dt) {
     constexpr double ramp_time_s = 0.5;
     constexpr double return_rate_rad_s = 0.05;
     constexpr double angle_tolerance_rad = 0.002;
     constexpr double rate_tolerance_rad_s = 0.001;
-    const double distance = std::abs(theta);
+    const double error = theta - return_target_rad_;
+    const double distance = std::abs(error);
     if (distance <= angle_tolerance_rad &&
         std::abs(omega) <= rate_tolerance_rad_s) {
-      state_ = VERTICAL;
+      state_ = HOLDING;
       rate_command_rad_s_ = 0.;
-      requested_state_.store(VERTICAL);
+      requested_state_.store(HOLDING);
       return;
     }
 
-    const double side = std::copysign(1., theta);
+    const double side = std::copysign(1., error);
     const double outward_rate = side * omega;
     const double outward_command = side * rate_command_rad_s_;
     if (outward_rate > rate_tolerance_rad_s ||
         outward_command > rate_tolerance_rad_s) {
       const auto &c = configuration_;
-      const double limit =
-          side > 0. ? c.hard_upper_angle_rad : -c.hard_lower_angle_rad;
+      const double hard_limit =
+          side > 0. ? c.hard_upper_angle_rad : c.hard_lower_angle_rad;
       // Reserve one sample of measured travel and half the remaining room.
       const double room =
-          std::max(0., limit - distance - std::max(0., outward_rate) * dt);
+          std::max(0., side * (hard_limit - theta) -
+                           std::max(0., outward_rate) * dt);
       const double ceiling = room / (2. * ramp_time_s); // max speed
       rate_command_rad_s_ =
           side *
           std::min({std::max(0., outward_command) * std::exp(-dt / ramp_time_s),
                     ceiling, c.max_rate_rad_s});
-      return_elapsed_s_ = 0.;
+      state_seconds_s = 0.;
       return;
     }
 
@@ -262,19 +362,23 @@ private:
     };
     const double speed =
         std::min(return_rate_rad_s, configuration_.max_rate_rad_s);
-    return_elapsed_s_ = std::min(return_elapsed_s_ + dt, ramp_time_s);
+    state_seconds_s = std::min(state_seconds_s + dt, ramp_time_s);
     rate_command_rad_s_ =
-        -side * std::min(speed * ramp(return_elapsed_s_ / ramp_time_s) *
+        -side * std::min(speed * ramp(state_seconds_s / ramp_time_s) *
                              ramp(distance / speed / ramp_time_s),
                          distance / std::max(ramp_time_s, dt));
   }
 
   bool active_ = false;
   double rate_command_rad_s_ = 0.;
-  PendulumState state_ = VERTICAL;
+  PendulumState state_ = HOLDING;
   static_assert(std::atomic<PendulumState>::is_always_lock_free);
   std::atomic<PendulumState> requested_state_{INACTIVE};
-  double return_elapsed_s_ = 0.;
+  double state_seconds_s = 0.;
+  double return_target_rad_ = 0.;
+  // One second at 1 kHz with room for faster reads and jitter.
+  std::array<TimedTorque, 2048> torque_history_{};
+  std::size_t torque_next_ = 0, torque_count_ = 0;
   Configuration configuration_;
 };
 } // namespace riser_inverted_pendulum_controller::logic

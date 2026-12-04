@@ -186,8 +186,10 @@ class Console(W.QWidget):
             system,
             {
                 "Select pendulum": self.select_pendulum,
+                "Torque delay (ms)": lambda: self.select_pendulum("torque_delay_ms"),
                 "Start balancing": lambda: self.pendulum_service("activate_pendulum"),
-                "Return to vertical": lambda: self.pendulum_service("return_to_vertical"),
+                "Return home": lambda: self.pendulum_service("return_to_home"),
+                "Home position (rad)": lambda: self.select_pendulum("home_position_rad"),
             },
         )
         if self.host:
@@ -815,10 +817,10 @@ class Console(W.QWidget):
         }
         self.run(["ros2", "control", *args[k]])
 
-    def select_pendulum(self):
+    def select_pendulum(self, parameter="mode"):
         self.controller.setText("inverted_pendulum")
         self.param_node.setText("/inverted_pendulum")
-        self.param.setText("mode")
+        self.param.setText(parameter)
 
     def pendulum_service(self, action):
         self.require_backend()

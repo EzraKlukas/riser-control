@@ -74,8 +74,8 @@ an idle master and disabled operation on the targeted drives.
    when using a participant. See the [wrench configuration](../riser_bringup/config/README.md#tare-and-weigh).
 3. Click **Select pendulum**, then **Activate** in the controller lifecycle row.
    Activation holds zero velocity. Use **Start balancing** to begin and
-   **Return to vertical** to recenter. Wait until settled before starting
-   balance again.
+   **Return home** to move to the configured starting angle. Wait until settled
+   before starting balance again.
 
 The pendulum claims one angle at a time and uses `ankle_wrench/torque.x` in all
 modes. To change `mode` in the GUI, deactivate, **Unconfigure**, set the
@@ -84,9 +84,21 @@ interface already exported by the hardware and valid calibration. Hard angle
 bounds are set in the startup file; the model parameters can be edited live
 within those bounds.
 
+Use **Home position (rad)** to set `home_position_rad` within the pendulum
+angle limits. The default is zero. Changing it while holding or balancing
+sets the target for the next **Return home** request. Balancing can start
+from the current angle, and the home position cannot change during a return.
+
+In **System**, click **Torque delay (ms)**, enter a whole number from 0 to
+1000 and click **Set**. The delay can change during balancing. The controller
+starts recording torque on lifecycle activation and holds zero velocity if
+the requested history is still unavailable. Zero uses the newest sample.
+`time_torque_damping_s` sets the torque ramp duration at the start of
+balancing. A duration of zero applies torque immediately.
+
 ML uses calibrated hip and torso displacements. Positive ML points toward the
-left force plate. The backend stops ML commands if the slides exceed the
-configured separation. Independent calibration can move each motor separately.
+left force plate. A separation limit during balancing triggers a return to
+zero. Independent calibration can move each motor separately.
 
 ## Jog or play a CSV
 
