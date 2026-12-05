@@ -16,7 +16,6 @@ int main() {
            "time_s,velocity\n0,0\n0.01,0.02\n2,0",
            "time_s,velocity\n0,0.001\n1,0",
            "time_s,velocity\n0,0\n1,0.01",
-           "time_s,velocity\n0,0\n1,0.02\n9,0.02\n10,0",
            "time_s,velocity\n0,0\n60.001,0",
        }) {
     try {

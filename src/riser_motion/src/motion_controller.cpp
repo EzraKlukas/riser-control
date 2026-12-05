@@ -7,8 +7,8 @@
 #include <hardware_interface/introspection.hpp>
 #include <pluginlib/class_list_macros.hpp>
 #include <realtime_tools/realtime_buffer.hpp>
-#include <riser_motion/trajectory.hpp>
 #include <riser_motion/srv/jog.hpp>
+#include <riser_motion/trajectory.hpp>
 
 namespace riser_motion {
 class MotionController final
@@ -45,9 +45,11 @@ class MotionController final
       parameter_guard_;
   rclcpp::Service<srv::Jog>::SharedPtr service_;
   MotorSample sample() const {
-    const double ready = angular_ ? 2 : state_interfaces_[2].get_optional(1).value_or(NAN);
+    const double ready =
+        angular_ ? 2 : state_interfaces_[2].get_optional(1).value_or(NAN);
     const bool valid_feedback =
-        !jog_mode_ || state_interfaces_[angular_ ? 2 : 5].get_optional(1).value_or(0) == 1;
+        !jog_mode_ ||
+        state_interfaces_[angular_ ? 2 : 5].get_optional(1).value_or(0) == 1;
     return {state_interfaces_[0].get_optional(1).value_or(NAN),
             state_interfaces_[1].get_optional(1).value_or(NAN),
             valid_feedback ? ready : 0};
@@ -86,9 +88,9 @@ public:
   on_configure(const rclcpp_lifecycle::State &) override {
     joint_ = get_node()->get_parameter("joint").as_string();
     const bool footplate = joint_ == "foot_plate_pitch";
-    angular_ = footplate || joint_ == "backboard_pitch" ||
-               joint_ == "ml_angle";
-    if (!angular_ && (joint_.size() < 6 || joint_.compare(joint_.size() - 6, 6, "_motor") != 0))
+    angular_ = footplate || joint_ == "backboard_pitch" || joint_ == "ml_angle";
+    if (!angular_ && (joint_.size() < 6 ||
+                      joint_.compare(joint_.size() - 6, 6, "_motor") != 0))
       return controller_interface::CallbackReturn::ERROR;
     const auto command = get_node()->get_parameter("command_mode").as_string();
     if (command != "velocity" && command != "position")
@@ -116,7 +118,8 @@ public:
       if (!angular_)
         state_names_.push_back(joint_ + "/feedback_valid");
     }
-    const auto read_time = get_node()->get_parameter("read_time_interface").as_string();
+    const auto read_time =
+        get_node()->get_parameter("read_time_interface").as_string();
     use_acquisition_time_ = !read_time.empty();
     if (use_acquisition_time_)
       state_names_.push_back(read_time);
@@ -137,10 +140,12 @@ public:
           get_node()->get_parameter("footplate_lower_rad").as_double(),
           get_node()->get_parameter("footplate_upper_rad").as_double()};
       if (!(envelope.lower < envelope.upper &&
-            envelope.lower >= lower_position_ && envelope.upper <= upper_position_)) {
-        RCLCPP_ERROR(get_node()->get_logger(),
-                     "Footplate profile bounds must be ordered and within [%g, %g] rad",
-                     lower_position_, upper_position_);
+            envelope.lower >= lower_position_ &&
+            envelope.upper <= upper_position_)) {
+        RCLCPP_ERROR(
+            get_node()->get_logger(),
+            "Footplate profile bounds must be ordered and within [%g, %g] rad",
+            lower_position_, upper_position_);
         return controller_interface::CallbackReturn::ERROR;
       }
       settings_.position_envelope = envelope;
@@ -196,29 +201,39 @@ public:
                   output->message = "Malformed request stamp";
                   return;
                 }
-                output->message = jog_stamp_error(age, request.token, latest_stamp_);
+                output->message =
+                    jog_stamp_error(age, request.token, latest_stamp_);
                 if (!output->message.empty())
                   return;
               }
               try {
                 if (!input->csv.empty()) {
-                  plan.samples = parse_trajectory(input->csv, position_mode_,
-                                                   settings_, speed_cap_, duration_cap_);
+                  plan.samples =
+                      parse_trajectory(input->csv, position_mode_, settings_,
+                                       speed_cap_, duration_cap_);
+                  plan.measure_position_offsets(position_mode_);
+                  if (!settings_.position_envelope &&
+                      std::max(-plan.min_offset, plan.max_offset) >= settings_.max_travel)
+                    throw std::invalid_argument("CSV excursion from start exceeds travel cap");
                   if (position_mode_ || settings_.position_envelope) {
-                    plan.measure_position_offsets(position_mode_);
                     const auto envelope = settings_.position_envelope.value_or(
                         PositionEnvelope{lower_position_, upper_position_});
-                    if (plan.max_offset - plan.min_offset > envelope.upper - envelope.lower)
-                      throw std::invalid_argument("CSV position excursion exceeds the position envelope");
+                    if (plan.max_offset - plan.min_offset >
+                        envelope.upper - envelope.lower)
+                      throw std::invalid_argument(
+                          "CSV position excursion exceeds the position "
+                          "envelope");
                   }
                 } else if (position_mode_) {
-                  throw std::invalid_argument("Position mode requires a position CSV");
+                  throw std::invalid_argument(
+                      "Position mode requires a position CSV");
                 } else {
                   if (custom) {
                     settings.profile = input->profile;
                     settings.ramp = input->ramp_s;
                   }
-                  output->message = jog_limits_error(settings, speed_cap_, duration_cap_);
+                  output->message =
+                      jog_limits_error(settings, speed_cap_, duration_cap_);
                   if (!output->message.empty())
                     return;
                 }
@@ -252,10 +267,10 @@ public:
             request.duration = settings.duration;
             latest_stamp_ = request.cancel ? std::max(latest_stamp_, now_ns)
                                            : request.token;
-            request.expires = received +
-                              std::chrono::duration_cast<JogClock::duration>(
-                                  kJogRequestLifetime -
-                                  std::max(age, std::chrono::nanoseconds::zero()));
+            request.expires =
+                received + std::chrono::duration_cast<JogClock::duration>(
+                               kJogRequestLifetime -
+                               std::max(age, std::chrono::nanoseconds::zero()));
             // Keep the slot occupied until the realtime loop processes cancel.
             if (request.cancel)
               occupied_.store(request.id);
@@ -269,8 +284,9 @@ public:
 
   bool configure_limits(bool need_position, double requested_speed_cap) {
     try {
-      const auto components = hardware_interface::parse_control_resources_from_urdf(
-          get_robot_description());
+      const auto components =
+          hardware_interface::parse_control_resources_from_urdf(
+              get_robot_description());
       for (const auto &component : components) {
         for (const auto *resources : {&component.joints, &component.gpios}) {
           for (const auto &resource : *resources) {
@@ -287,7 +303,8 @@ public:
               return true;
             lower_position_ = std::stod(resource.parameters.at("lower"));
             upper_position_ = std::stod(resource.parameters.at("upper"));
-            if (std::isfinite(lower_position_) && std::isfinite(upper_position_) &&
+            if (std::isfinite(lower_position_) &&
+                std::isfinite(upper_position_) &&
                 lower_position_ < upper_position_)
               return true;
           }
@@ -296,8 +313,8 @@ public:
     } catch (const std::exception &error) {
       RCLCPP_ERROR(get_node()->get_logger(), "%s", error.what());
     }
-    RCLCPP_ERROR(get_node()->get_logger(), "Missing or invalid motion limits for %s",
-                 joint_.c_str());
+    RCLCPP_ERROR(get_node()->get_logger(),
+                 "Missing or invalid motion limits for %s", joint_.c_str());
     return false;
   }
 
@@ -322,10 +339,12 @@ public:
         return controller_interface::CallbackReturn::ERROR;
     const auto feedback = sample();
     if (use_acquisition_time_)
-      last_acquisition_s_ = state_interfaces_.back().get_optional(1).value_or(NAN);
+      last_acquisition_s_ =
+          state_interfaces_.back().get_optional(1).value_or(NAN);
     hold_position_ = feedback.position;
     if (!profile_.start(settings_, feedback) ||
-        !command_interfaces_[0].set_value(position_mode_ ? hold_position_ : 0., 1))
+        !command_interfaces_[0].set_value(position_mode_ ? hold_position_ : 0.,
+                                          1))
       return controller_interface::CallbackReturn::ERROR;
     command_output_ = position_mode_ ? hold_position_ : 0.;
     playback_active_ = 0;
@@ -342,7 +361,8 @@ public:
     playback_active_ = 0;
     command_output_ = position_mode_ ? hold_position_ : 0.;
     if (!command_interfaces_.empty() &&
-        !command_interfaces_[0].set_value(position_mode_ ? hold_position_ : 0., 1))
+        !command_interfaces_[0].set_value(position_mode_ ? hold_position_ : 0.,
+                                          1))
       return controller_interface::CallbackReturn::ERROR;
     return controller_interface::CallbackReturn::SUCCESS;
   }
@@ -353,7 +373,8 @@ public:
     if (use_acquisition_time_) {
       // Gazebo records the physics time alongside the feedback. Use it
       // directly rather than deriving playback time from asynchronous /clock.
-      const double current = state_interfaces_.back().get_optional(1).value_or(NAN);
+      const double current =
+          state_interfaces_.back().get_optional(1).value_or(NAN);
       dt = current - last_acquisition_s_;
       last_acquisition_s_ = current;
     }
@@ -366,7 +387,8 @@ public:
       const double positive =
           state_interfaces_[4].get_optional(1).value_or(NAN);
       const auto now = JogClock::now();
-      const bool healthy = feedback.ready == 2 && std::isfinite(feedback.position) &&
+      const bool healthy = feedback.ready == 2 &&
+                           std::isfinite(feedback.position) &&
                            std::isfinite(feedback.velocity);
       if (request.id != consumed_) {
         consumed_ = request.id;
@@ -374,38 +396,41 @@ public:
           playback_.stop();
           if (healthy)
             hold_position_ = feedback.position;
-        } else if (request.trajectory && request.activation == activation_.load()) {
+        } else if (request.trajectory &&
+                   request.activation == activation_.load()) {
           const auto *plan = trajectory_.readFromRT();
           // A loaded position servo can have steady tracking error. Keep the
           // held setpoint as the origin to avoid stepping the command at Start.
-          const double origin = position_mode_ ? hold_position_ : feedback.position;
+          const double origin =
+              position_mode_ ? hold_position_ : feedback.position;
           const auto envelope = settings_.position_envelope.value_or(
               PositionEnvelope{lower_position_, upper_position_});
           if ((!position_mode_ && !settings_.position_envelope) ||
               envelope.contains(origin, plan->min_offset, plan->max_offset)) {
             // Footplate playback still starts from nearly stationary feedback.
             constexpr double footplate_start_speed_rad_s = 0.0015;
-            const double starting_speed =
-                settings_.position_envelope ? footplate_start_speed_rad_s : speed_cap_ * 0.05;
+            const double starting_speed = settings_.position_envelope
+                                              ? footplate_start_speed_rad_s
+                                              : speed_cap_ * 0.05;
             playback_.start(request, now, feedback, starting_speed, origin);
           }
         }
       }
       if (request.trajectory && playback_.running()) {
         const auto *plan = trajectory_.readFromRT();
-        target = playback_.update(*plan, position_mode_, feedback, speed_cap_,
-                                  dt, negative, positive,
-                                  request.token, beat.token, beat.time, now,
-                                  use_acquisition_time_);
+        target = playback_.update(
+            *plan, position_mode_, feedback, speed_cap_, dt, negative, positive,
+            request.token, beat.token, beat.time, now, use_acquisition_time_);
         if (position_mode_)
-          hold_position_ = target.value_or(healthy ? feedback.position : hold_position_);
+          hold_position_ =
+              target.value_or(healthy ? feedback.position : hold_position_);
       } else if (position_mode_) {
         target = hold_position_;
       } else {
         target = jog_.update(settings_, activation_.load(),
                              request.trajectory ? JogRequest{} : request,
-                             beat.token, beat.time, now, dt,
-                             feedback, negative, positive, use_acquisition_time_);
+                             beat.token, beat.time, now, dt, feedback, negative,
+                             positive, use_acquisition_time_);
       }
       if (!jog_.running() && !playback_.running()) {
         auto completed = request.id;
@@ -415,8 +440,9 @@ public:
       command_output_ = target.value_or(position_mode_ ? hold_position_ : 0.);
       if (!command_interfaces_[0].set_value(command_output_, 1))
         return controller_interface::return_type::ERROR;
-      return position_mode_ && !healthy ? controller_interface::return_type::ERROR
-                                       : controller_interface::return_type::OK;
+      return position_mode_ && !healthy
+                 ? controller_interface::return_type::ERROR
+                 : controller_interface::return_type::OK;
     } else {
       target = profile_.update(dt, feedback);
     }

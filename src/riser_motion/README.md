@@ -113,6 +113,10 @@ CSV headers are `time_s,position` or `time_s,velocity`. Start at time and value
 zero and use strictly increasing times. Position offsets are relative to the
 held setpoint. Velocity profiles end at zero. Use SI units, including radians
 and rad/s for angles. Preview the exact file before starting playback.
+The CSV travel cap bounds excursion from the starting position in either
+direction. The default ML cap is 5 degrees.
+Gazebo and EtherCAT take linear motor speed and profile acceleration limits
+from `riser_bringup/config/axes.yaml`. Angular profiles have separate limits.
 The host checks timing, feedback, limits, and the jog heartbeat.
 
 For plots or recording, use `/dynamic_joint_states` at the controller-manager

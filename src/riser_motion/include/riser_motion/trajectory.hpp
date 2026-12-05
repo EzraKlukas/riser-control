@@ -12,9 +12,9 @@ struct Waypoint {
 };
 
 // Motion CSV is deliberately separate from the ankle-wrench CSV format.
-inline std::vector<Waypoint> parse_trajectory(
-    const std::string &csv, bool position, const Settings &limits,
-    double speed_cap, double duration_cap) {
+inline std::vector<Waypoint>
+parse_trajectory(const std::string &csv, bool position, const Settings &limits,
+                 double speed_cap, double duration_cap) {
   std::istringstream input(csv);
   input.imbue(std::locale::classic());
   std::string line;
@@ -25,10 +25,11 @@ inline std::vector<Waypoint> parse_trajectory(
       line.pop_back();
     return true;
   };
-  if (!read_line() || line != (position ? "time_s,position" : "time_s,velocity"))
-    throw std::invalid_argument("Expected time_s,position or time_s,velocity for the selected mode");
+  if (!read_line() ||
+      line != (position ? "time_s,position" : "time_s,velocity"))
+    throw std::invalid_argument(
+        "Expected time_s,position or time_s,velocity for the selected mode");
   std::vector<Waypoint> samples;
-  double distance = 0;
   while (read_line()) {
     std::istringstream row(line);
     row.imbue(std::locale::classic());
@@ -43,7 +44,8 @@ inline std::vector<Waypoint> parse_trajectory(
       throw std::invalid_argument("CSV velocity cap exceeded");
     if (samples.empty()) {
       if (next.time != 0 || next.value != 0)
-        throw std::invalid_argument("CSV must start at time zero and value zero");
+        throw std::invalid_argument(
+            "CSV must start at time zero and value zero");
     } else {
       const auto previous = samples.back();
       const double dt = next.time - previous.time;
@@ -56,21 +58,19 @@ inline std::vector<Waypoint> parse_trajectory(
       if (!limits.position_envelope) {
         if (position) {
           if (6 * rate / dt > limits.max_acceleration)
-            throw std::invalid_argument("CSV position segment acceleration exceeds cap");
-          distance += std::abs(change);
+            throw std::invalid_argument(
+                "CSV position segment acceleration exceeds cap");
         } else {
           if (rate > limits.max_acceleration)
             throw std::invalid_argument("CSV acceleration cap exceeded");
-          distance += (std::abs(previous.value) + std::abs(next.value)) * dt / 2;
         }
-        if (distance >= limits.max_travel)
-          throw std::invalid_argument("CSV travel cap exceeded");
       }
     }
     samples.push_back(next);
   }
   if (samples.size() < 2 || (!position && samples.back().value != 0))
-    throw std::invalid_argument("CSV requires stationary start and end segments (zero endpoint velocities)");
+    throw std::invalid_argument("CSV requires stationary start and end "
+                                "segments (zero endpoint velocities)");
   return samples;
 }
 
@@ -96,7 +96,8 @@ struct Trajectory {
         continue;
       }
       const double dt = last.time - first.time;
-      if (first.value != 0. && std::signbit(first.value) != std::signbit(last.value)) {
+      if (first.value != 0. &&
+          std::signbit(first.value) != std::signbit(last.value)) {
         // A linear velocity segment has a position extremum at zero velocity.
         const double zero_dt = dt / (1. + std::abs(last.value / first.value));
         include(offset + (0.5 * first.value) * zero_dt);
@@ -153,24 +154,28 @@ public:
     return true;
   }
 
-  std::optional<double> update(
-      const Trajectory &plan, bool position, const MotorSample &sample,
-      double speed_cap, double dt, double reverse, double forward,
-      int64_t token, int64_t beat, JogClock::time_point heartbeat,
-      JogClock::time_point now, bool simulation_time = false) {
+  std::optional<double>
+  update(const Trajectory &plan, bool position, const MotorSample &sample,
+         double speed_cap, double dt, double reverse, double forward,
+         int64_t token, int64_t beat, JogClock::time_point heartbeat,
+         JogClock::time_point now, bool simulation_time = false) {
     if (token == beat && heartbeat > last_heartbeat_)
       last_heartbeat_ = heartbeat;
-    distance_ += std::abs(sample.position - previous_);
+    if (plan.samples.empty())
+      distance_ += std::abs(sample.position - previous_);
     previous_ = sample.position;
     if (sample.ready != 2 || !std::isfinite(sample.position) ||
         !std::isfinite(sample.velocity) || !(dt > 0) ||
         dt > plan.settings.max_period ||
         (!plan.settings.position_envelope &&
-         (distance_ >= plan.settings.max_travel ||
+         ((plan.samples.empty() ? distance_
+                                : std::abs(sample.position - origin_)) >=
+              plan.settings.max_travel ||
           std::abs(sample.velocity) > speed_cap * 1.5)) ||
         now - last_heartbeat_ >= std::chrono::milliseconds(600) ||
         now - started_ > std::chrono::duration<double>(
-            simulation_time ? 4 * plan.duration() + 2 : plan.duration() + 1)) {
+                             simulation_time ? 4 * plan.duration() + 2
+                                             : plan.duration() + 1)) {
       stop();
       return std::nullopt;
     }
@@ -182,7 +187,8 @@ public:
       return std::nullopt;
     }
     if (!position && plan.settings.position_envelope)
-      target = plan.settings.position_envelope->limit_velocity(sample.position, target, dt);
+      target = plan.settings.position_envelope->limit_velocity(sample.position,
+                                                               target, dt);
     if (elapsed_ >= plan.duration())
       stop();
     elapsed_ += dt;
