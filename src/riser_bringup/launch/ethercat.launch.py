@@ -45,34 +45,19 @@ def setup(context):
     values = {key: LaunchConfiguration(key).perform(context) for key in keys}
     config_directory = Path(get_package_share_directory("riser_bringup")) / "config"
     profile = yaml.safe_load((config_directory / "axes.yaml").read_text())
-    speed_cap = float(profile["max_velocity_m_s"])
-    travel_cap = float(profile["max_travel_m"])
-    acceleration_cap = float(profile["max_acceleration_m_s2"])
-    calibration_speed = float(profile["calibration_speed_m_s"])
-    lateral_span = float(profile["lateral_calibration_switch_span_m"])
-    metres_per_revolution = float(profile["metres_per_revolution"])
-    limits = (
-        speed_cap,
-        travel_cap,
-        acceleration_cap,
-        calibration_speed,
-        lateral_span,
-        metres_per_revolution,
-    )
-    if not all(isfinite(v) and v > 0 for v in limits) or calibration_speed > speed_cap:
-        raise ValueError("Invalid G5 scaling or commissioning limits")
-    scale = MOTOR_ENCODER_COUNTS_PER_REV / metres_per_revolution
+    axes = profile["axes"]
+    bottom = axes["bottom"]
+    scale = MOTOR_ENCODER_COUNTS_PER_REV / float(bottom["metres_per_revolution"])
     values.update(
         position_units_per_m=str(scale),
         velocity_units_per_m_s=str(scale),
-        max_velocity_m_s=str(speed_cap),
-        max_travel_m=str(travel_cap),
+        max_velocity_m_s=str(bottom["max_velocity_m_s"]),
+        max_travel_m=str(bottom["max_travel_m"]),
     )
     backend = LaunchConfiguration("drive_backend").perform(context)
     if backend == "mock" and values["profile_dir"]:
         raise ValueError("profile_dir requires the real EtherCAT backend")
     selection = LaunchConfiguration("enabled_axes").perform(context)
-    axes = profile["axes"]
     if not set(axes) <= {"bottom", "top", "torso", "hip"}:
         raise ValueError("Unknown configured axis")
     enabled = (
@@ -104,33 +89,29 @@ def setup(context):
     manager_params["calibration_controller"] = {
         "type": "riser_calibration/CalibrationController"
     }
-    config["calibration_controller"] = {
-        "ros__parameters": dict(
-            speed_m_s=calibration_speed,
-            max_velocity_m_s=speed_cap,
-            max_travel_m=travel_cap,
-        )
-    }
     links, joints, resources, controllers = [], [], [], ["calibration_controller"]
     states = STATES.split()
     for name in enabled:
         axis = dict(axes[name])
-        lateral = name in {"hip", "torso"}
-        calibration_travel = float(axis.pop("calibration_max_travel_m", travel_cap))
-        if (
-            not isfinite(calibration_travel)
-            or calibration_travel <= 0.
-            or (lateral and calibration_travel < lateral_span)
-        ):
-            raise ValueError(f"Invalid calibration travel for {name}")
-        switch_span = (
-            f'<param name="calibration_switch_span_m">{lateral_span}</param>'
-            if lateral else ""
-        )
+        axis_speed = float(axis.pop("max_velocity_m_s"))
+        axis_acceleration = float(axis.pop("max_acceleration_m_s2"))
+        travel_cap = float(axis.pop("max_travel_m"))
+        metres_per_revolution = float(axis.pop("metres_per_revolution"))
+        calibration_speed = float(axis.pop("calibration_speed_m_s"))
+        calibration_travel = float(axis.pop("calibration_max_travel_m"))
+        switch_span = float(axis.pop("calibration_switch_span_m"))
+        limits = (axis_speed, axis_acceleration, travel_cap, metres_per_revolution,
+                  calibration_speed, calibration_travel, switch_span)
+        if (not all(isfinite(value) and value > 0 for value in limits)
+                or calibration_speed > axis_speed or switch_span > calibration_travel):
+            raise ValueError(f"Invalid motion or calibration limits for {name}")
+        axis.pop("max_angular_velocity_rad_s", None)
         for key in ["position", "alias"]:
             if name == "bottom" and values[key]:
                 axis[key] = int(values[key], 0)
         joint = name + "_motor"
+        values[joint + "_max_velocity_m_s"] = str(axis_speed)
+        values[joint + "_units_per_m"] = str(MOTOR_ENCODER_COUNTS_PER_REV / metres_per_revolution)
         for key, value in axis.items():
             if backend == "real" and value is None:
                 raise ValueError(f"Missing commissioned {name} {key}")
@@ -140,7 +121,7 @@ def setup(context):
         joints.append(
             f'<joint name="{joint}" type="prismatic"><parent link="base"/><child link="{name}_carriage"/>'
             f'<axis xyz="0 0 1"/><limit lower="{-(2**31) / scale}" upper="{(2**31 - 1) / scale}" '
-            f'velocity="{speed_cap}" effort="0"/></joint>'
+            f'velocity="{axis_speed}" effort="0"/></joint>'
         )
         initial = {
             "ready": 2,
@@ -156,9 +137,10 @@ def setup(context):
             for key in states
         )
         resources.append(
-            f'<joint name="{joint}"><param name="velocity_limit">{speed_cap}</param>'
+            f'<joint name="{joint}"><param name="velocity_limit">{axis_speed}</param>'
             f'<param name="calibration_max_travel_m">{calibration_travel}</param>'
-            f'{switch_span}'
+            f'<param name="calibration_switch_span_m">{switch_span}</param>'
+            f'<param name="calibration_speed_m_s">{calibration_speed}</param>'
             '<command_interface name="velocity"/>'
             '<command_interface name="calibration_midpoint"/>'
             f'<command_interface name="calibration_half_travel"/>{interfaces}</joint>'
@@ -171,9 +153,9 @@ def setup(context):
         config[controller]["ros__parameters"].update(
             joint=joint,
             command_mode="velocity",
-            max_velocity_m_s=speed_cap,
+            max_velocity_m_s=axis_speed,
             max_travel_m=travel_cap,
-            max_acceleration_m_s2=acceleration_cap,
+            max_acceleration_m_s2=axis_acceleration,
         )
     for name, axis in axes.items():
         if name not in enabled:
@@ -184,14 +166,9 @@ def setup(context):
             for key in ("position", "serial", "alias"):
                 values[name + "_motor_" + key] = str(axis[key])
     if backend == "real" and "bottom" in enabled:
-        rate_multiplier = float(profile["footplate_rate_multiplier"])
-        angular_speed_cap = rate_multiplier * speed_cap
+        angular_speed_cap = float(bottom["max_angular_velocity_rad_s"])
         if not isfinite(angular_speed_cap) or angular_speed_cap <= 0:
-            raise ValueError(
-                f"Invalid footplate angular speed cap in {config_directory / 'axes.yaml'} "
-                f"(footplate_rate_multiplier={rate_multiplier:g}, "
-                f"max_velocity_m_s={speed_cap:g}). Set a positive finite multiplier."
-            )
+            raise ValueError("Invalid footplate angular speed cap")
         model = (
             Path(get_package_share_directory("riser_bringup"))
             / "urdf/model/kinematics.yaml"
@@ -276,8 +253,8 @@ def setup(context):
             command_mode="velocity",
             jog_mode=True,
             max_velocity_rad_s=rate,
-            max_travel_m=min(angle, travel_cap),
-            max_acceleration_m_s2=0.12,
+            max_travel_m=min(angle, 0.0872664626),  # 5 degrees
+            max_acceleration_m_s2=0.5,
         )
     wrench_enabled = LaunchConfiguration("force_plates").perform(context) == "true"
     if pendulum_mode == "ml" and not (ml_enabled and wrench_enabled):

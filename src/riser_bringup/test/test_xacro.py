@@ -38,12 +38,13 @@ def test_angular_interfaces_and_shared_geometry():
                 for name in expected_gpios:
                     assert root.find(f"joint[@name='{name}']") is None
                 if backend == "gazebo":
-                    span = control.findtext("hardware/param[@name='lateral_switch_span_m']")
-                    assert float(span) == 0.56
-                    for axis in ("hip", "torso"):
-                        assert control.findtext(
-                            f"gpio[@name='{axis}_motor']/param[@name='calibration_switch_span_m']"
-                        ) == span
+                    spans = control.findtext("hardware/param[@name='motor_switch_spans_m']")
+                    assert list(map(float, spans.split())) == [0.664, 0.56, 0.56, 0.154]
+                    for axis, span in zip(("top", "torso", "hip", "bottom"), spans.split()):
+                        gpio = control.find(f"gpio[@name='{axis}_motor']")
+                        assert gpio.findtext("param[@name='calibration_switch_span_m']") == span
+                        assert float(gpio.findtext("param[@name='calibration_speed_m_s']")) == 0.075
+                        assert float(gpio.findtext("param[@name='calibration_max_travel_m']")) >= float(span)
                 for j in control.findall("joint") + control.findall("gpio"):
                     commands = ["position", "velocity"] if backend == "gazebo" else [mode]
                     if j.tag == "gpio":
@@ -180,7 +181,8 @@ def test_backend_velocity_limits(backend, mode):
         assert float(physical.get("upper")) == config["upper"]
         if name in ("backboard_pitch", "foot_plate_pitch"):
             control = root.find(f"ros2_control/joint[@name='{name}']")
-            assert float(control.find("param[@name='velocity_limit']").text) == expected
+            command_rate = 0.15 if backend == "gazebo" and name == "foot_plate_pitch" else expected
+            assert float(control.find("param[@name='velocity_limit']").text) == command_rate
             if backend == "gazebo" and name == "foot_plate_pitch":
                 assert float(control.find("param[@name='lower']").text) == -config["upper"]
                 assert float(control.find("param[@name='upper']").text) == -config["lower"]
@@ -249,8 +251,12 @@ def test_gazebo_startup_modes(mode):
     k = model_config["joints"]
     stroke = model_config["gazebo_foot_travel"]["stroke_limit_m"]
     k["bottom_actuator"].update(lower=-stroke, upper=stroke)
+    drive_speeds = {"top_motor": 0.40, "torso_motor": 0.30,
+                    "hip_motor": 0.30, "bottom_motor": 0.15}
     for gpio in root.findall("ros2_control/gpio"):
         limits = k[gpio.get("name").replace("_motor", "_actuator")]
         for key in ("lower", "upper"):
             assert float(gpio.find(f"param[@name='{key}']").text) == limits[key]
-        assert float(gpio.find("param[@name='velocity_limit']").text) == limits["upper"] - limits["lower"]
+        assert float(gpio.find("param[@name='velocity_limit']").text) == drive_speeds[gpio.get("name")]
+    motor_limits = root.findtext("ros2_control/hardware/param[@name='motor_limits']")
+    assert list(map(float, motor_limits.split()))[2::3] == list(drive_speeds.values())

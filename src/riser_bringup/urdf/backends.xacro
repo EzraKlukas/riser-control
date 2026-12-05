@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
-  <xacro:macro name="public_control_joint" params="name lower upper velocity mode all_commands:=false resource_type:=joint command_enabled:=true calibration_switch_span_m:=0.0">
+  <xacro:macro name="public_control_joint" params="name lower upper velocity mode all_commands:=false resource_type:=joint command_enabled:=true calibration_switch_span_m:=0.0 calibration_speed_m_s:=0.0 calibration_max_travel_m:=0.0">
     <!-- Dictionary lookup rejects unsupported commands, including direct effort. -->
     <xacro:property name="command_interfaces"
         value="${dict(position='position', velocity='velocity', angular_position='position', angular_velocity='velocity')}" />
@@ -11,6 +11,8 @@
       <param name="velocity_limit">${velocity}</param>
       <xacro:if value="${calibration_switch_span_m != 0.0}">
         <param name="calibration_switch_span_m">${calibration_switch_span_m}</param>
+        <param name="calibration_speed_m_s">${calibration_speed_m_s}</param>
+        <param name="calibration_max_travel_m">${calibration_max_travel_m}</param>
       </xacro:if>
       <xacro:if value="${command_enabled}">
         <xacro:if value="${all_commands}">
@@ -73,8 +75,11 @@
       <xacro:property name="actuator" value="${axis + '_actuator'}" />
       <xacro:public_control_joint name="${axis + '_motor'}" resource_type="gpio"
           lower="${axis_lower[actuator]}" upper="${axis_upper[actuator]}"
-          velocity="${model_velocity[actuator]}" mode="${command_mode}" all_commands="true"
-          calibration_switch_span_m="${lateral_switch_span if axis in ['hip', 'torso'] else 0.0}" />
+          velocity="${axis_profile['axes'][axis]['max_velocity_m_s']}"
+          mode="${command_mode}" all_commands="true"
+          calibration_switch_span_m="${axis_profile['axes'][axis]['calibration_switch_span_m']}"
+          calibration_speed_m_s="${axis_profile['axes'][axis]['calibration_speed_m_s']}"
+          calibration_max_travel_m="${axis_profile['axes'][axis]['calibration_max_travel_m']}" />
     </xacro:if>
   </xacro:macro>
 
@@ -82,7 +87,6 @@
     <xacro:if value="${backend != 'none'}">
       <xacro:property name="enabled" value="${enabled_axes.split(',')}" />
       <xacro:property name="axis_profile" value="${xacro.load_yaml('$(find riser_bringup)/config/axes.yaml')}" />
-      <xacro:property name="lateral_switch_span" value="${axis_profile['lateral_calibration_switch_span_m']}" />
       <ros2_control name="RiserSystem" type="system">
         <hardware>
           <plugin>${dict(mock='mock_components/GenericSystem', gazebo='riser_gazebo/AngularSystem')[backend]}</plugin>
@@ -101,9 +105,9 @@
           <param name="neutral_cad">${' '.join(str(k['neutral_cad'][axis]) for axis in mapping_axes)}</param>
           <xacro:if value="${backend == 'gazebo'}">
             <!-- Keep full transmission limits when a motor resource is hidden. -->
-            <xacro:property name="motors" value="${['top_actuator', 'torso_actuator', 'hip_actuator', 'bottom_actuator']}" />
-            <param name="motor_limits">${' '.join(' '.join(map(str, [axis_lower[m], axis_upper[m], model_velocity[m]])) for m in motors)}</param>
-            <param name="lateral_switch_span_m">${lateral_switch_span}</param>
+            <xacro:property name="motors" value="${['top', 'torso', 'hip', 'bottom']}" />
+            <param name="motor_limits">${' '.join(' '.join(map(str, [axis_lower[m + '_actuator'], axis_upper[m + '_actuator'], axis_profile['axes'][m]['max_velocity_m_s']])) for m in motors)}</param>
+            <param name="motor_switch_spans_m">${' '.join(str(axis_profile['axes'][m]['calibration_switch_span_m']) for m in motors)}</param>
             <param name="enabled_axes">${enabled_axes}</param>
             <param name="configured_axes">top,torso,hip,bottom</param>
           </xacro:if>
@@ -120,7 +124,7 @@
             command_enabled="${backend != 'gazebo' or 'bottom' in enabled}"
             lower="${-axis_upper['foot_pitch'] if backend == 'gazebo' else axis_lower['foot_pitch']}"
             upper="${-axis_lower['foot_pitch'] if backend == 'gazebo' else axis_upper['foot_pitch']}"
-            velocity="${model_velocity['foot_pitch']}"
+            velocity="${axis_profile['axes']['bottom']['max_angular_velocity_rad_s'] if backend == 'gazebo' else model_velocity['foot_pitch']}"
             mode="${command_mode}" all_commands="${backend == 'gazebo'}" />
         <xacro:public_control_joint
             name="ml_angle"

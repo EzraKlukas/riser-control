@@ -90,9 +90,6 @@ def setup(context):
         )
         manager = config["controller_manager"]["ros__parameters"]
         manager["calibration_controller"] = {"type": "riser_calibration/CalibrationController"}
-        config["calibration_controller"] = {
-            "ros__parameters": {"speed_m_s": .045, "max_velocity_m_s": .05, "max_travel_m": .70}
-        }
         manager["g5_plot"] = deepcopy(manager["joint_state_broadcaster"])
         config["g5_plot"] = {
             "ros__parameters": {"update_rate": 25, "use_urdf_to_filter": False, "use_local_topics": True}
@@ -124,7 +121,7 @@ def setup(context):
         if balance_axis is None or balance_axis in available:
             inactive.append("inverted_pendulum")
         types = motion_config["controller_manager"]["ros__parameters"]
-        profile_speed_m_s = 0.03
+        axis_profile = yaml.safe_load((share / "config/axes.yaml").read_text())
         for joint, profile in [
             ("bottom_motor", "motor_profile"), ("top_motor", "top_profile"),
             ("torso_motor", "torso_profile"), ("hip_motor", "hip_profile"),
@@ -144,10 +141,14 @@ def setup(context):
                 )
                 if joint != "foot_plate_pitch":
                     if joint.endswith("_motor"):
-                        params["max_velocity_m_s"] = profile_speed_m_s
+                        axis = axis_profile["axes"][joint.removesuffix("_motor")]
+                        params.update(
+                            max_velocity_m_s=axis["max_velocity_m_s"],
+                            max_acceleration_m_s2=axis["max_acceleration_m_s2"],
+                            max_travel_m=axis["max_travel_m"],
+                        )
                     else:
-                        params["max_velocity_rad_s"] = 10 * profile_speed_m_s
-                    params.update(max_travel_m=.05, max_acceleration_m_s2=.12)
+                        params.update(max_travel_m=.0872664626, max_acceleration_m_s2=.55)
                 inactive.append(name)
     if masked:
         for name in ("riser_position_controller", "riser_velocity_controller",

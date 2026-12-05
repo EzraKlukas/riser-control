@@ -51,9 +51,6 @@ CalibrationController::state_interface_configuration() const {
 
 Callback CalibrationController::on_init() {
   try {
-    auto_declare<double>("max_velocity_m_s", 0.);
-    auto_declare<double>("max_travel_m", 0.);
-    auto_declare<double>("speed_m_s", 0.);
     for (const auto &name : joint_names_) {
       const auto prefix = "result." + name + ".";
       auto_declare<double>(prefix + "negative_travel_m", 0.);
@@ -84,8 +81,6 @@ Callback CalibrationController::on_configure(const rclcpp_lifecycle::State &) {
         interfaces.begin(), interfaces.end(),
         [name](const auto &iface) { return iface.name == name; });
   };
-  const double max_travel = get_node()->get_parameter("max_travel_m").as_double();
-  double speed_cap = get_node()->get_parameter("max_velocity_m_s").as_double();
   for (std::size_t i = 0; i < joint_names_.size(); ++i) {
     for (const auto &component : hardware) {
       for (const auto *resources : {&component.joints, &component.gpios}) {
@@ -112,21 +107,16 @@ Callback CalibrationController::on_configure(const rclcpp_lifecycle::State &) {
             if (!std::isfinite(master_speed) || master_speed <= 0)
               throw std::invalid_argument(
                   "velocity_limit must be positive and finite");
-            speed_cap = std::min(speed_cap, master_speed);
-            const auto travel = axis.parameters.find("calibration_max_travel_m");
-            const double budget = travel == axis.parameters.end()
-                                      ? max_travel : std::stod(travel->second);
-            if (!std::isfinite(budget) || budget <= 0.)
-              throw std::invalid_argument("Calibration travel must be positive and finite");
-            actuators_[i].max_travel_m = budget;
-            const auto span = axis.parameters.find("calibration_switch_span_m");
-            const double estimate = span == axis.parameters.end()
-                                        ? interswitch_distance_approx_[i]
-                                        : std::stod(span->second);
-            if (!std::isfinite(estimate) || estimate <= 0. ||
-                (span != axis.parameters.end() && estimate > budget))
-              throw std::invalid_argument("Invalid calibration switch span");
-            actuators_[i].switch_span_m = estimate;
+            auto &actuator = actuators_[i];
+            actuator.max_travel_m = std::stod(axis.parameters.at("calibration_max_travel_m"));
+            actuator.switch_span_m = std::stod(axis.parameters.at("calibration_switch_span_m"));
+            actuator.speed_m_s = std::stod(axis.parameters.at("calibration_speed_m_s"));
+            if (!std::isfinite(actuator.max_travel_m) || actuator.max_travel_m <= 0. ||
+                !std::isfinite(actuator.switch_span_m) || actuator.switch_span_m <= 0. ||
+                actuator.switch_span_m > actuator.max_travel_m ||
+                !std::isfinite(actuator.speed_m_s) || actuator.speed_m_s <= 0. ||
+                actuator.speed_m_s > master_speed)
+              throw std::invalid_argument("Invalid calibration speed, switch span, or travel budget");
           } catch (const std::exception &error) {
             RCLCPP_ERROR(get_node()->get_logger(),
                          "Invalid calibration limits for %s: %s", axis.name.c_str(),
@@ -142,13 +132,6 @@ Callback CalibrationController::on_configure(const rclcpp_lifecycle::State &) {
     RCLCPP_ERROR(
         get_node()->get_logger(),
         "No linear actuator velocity interfaces in the robot description");
-    return Callback::ERROR;
-  }
-  speed_m_s_ = get_node()->get_parameter("speed_m_s").as_double();
-  if (!std::isfinite(speed_cap) || !std::isfinite(speed_m_s_) ||
-      speed_m_s_ <= 0 || speed_m_s_ > speed_cap) {
-    RCLCPP_ERROR(get_node()->get_logger(),
-                 "Invalid calibration speed or commissioning limits");
     return Callback::ERROR;
   }
   return Callback::SUCCESS;
@@ -221,8 +204,8 @@ void CalibrationController::smooth_velocity(Actuator &axis,
   };
   constexpr double creep_fraction = .25;
   // Start slowing one ramp-time of full-speed travel before the estimate.
-  const double approach = ramp(remaining_m / (speed_m_s_ * kVelocityRampTimeS));
-  axis.target_velocity = axis.direction * speed_m_s_ *
+  const double approach = ramp(remaining_m / (axis.speed_m_s * kVelocityRampTimeS));
+  axis.target_velocity = axis.direction * axis.speed_m_s *
                          ramp(phase_seconds_ / kVelocityRampTimeS) *
                          (creep_fraction + (1. - creep_fraction) * approach);
 }
@@ -328,7 +311,7 @@ Result CalibrationController::update(const rclcpp::Time &,
       const double remaining = read_state(*a.position) - a.home;
       smooth_velocity(a, remaining);
       a.target_velocity = -std::min(-a.target_velocity,
-                                    std::max(speed_m_s_ * 0.1, remaining * 5));
+                                    std::max(a.speed_m_s * 0.1, remaining * 5));
     } else {
       a.target_velocity = 0.;
       a.state = SETTLING_AT_HOME;
@@ -336,7 +319,7 @@ Result CalibrationController::update(const rclcpp::Time &,
     }
     break;
   case SETTLING_AT_HOME:
-    if (std::abs(read_state(*a.velocity)) > speed_m_s_ * 0.02)
+    if (std::abs(read_state(*a.velocity)) > a.speed_m_s * 0.02)
       settled_seconds_ = 0;
     else
       settled_seconds_ += dt;

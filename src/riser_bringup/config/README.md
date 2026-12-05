@@ -20,9 +20,12 @@ pass that file to the spawner with `--param-file`. The controller's interface
 configuration methods define its claims. Load controllers with competing claims
 inactive and switch them explicitly.
 
-The [EtherCAT launch](../launch/ethercat.launch.py)
-generates the registration and parameters for `calibration_controller` from
-`axes.yaml` and loads it inactive. `riser_bringup` declares the plugin as a runtime dependency.
+The EtherCAT and Gazebo launches pass each motor's calibration speed, switch
+span and search budget from `axes.yaml` to `calibration_controller`. The
+bottom estimate is 154 mm on both backends. Gazebo also uses the configured
+spans to place its virtual switches inside the mechanical stroke. The YAML
+stores linear motion limits and encoder travel per revolution per motor.
+The bottom entry specifies the footplate angle rate directly in rad/s.
 
 The controller package must separately export its C++ class with
 `PLUGINLIB_EXPORT_CLASS`, describe it in `plugins.xml`, call

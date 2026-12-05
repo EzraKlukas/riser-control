@@ -115,9 +115,8 @@ The same mode-switch path reserves the mechanism for calibration, motor
 profiles, angle profiles or the balance controller.
 
 Switches use measured neutral-relative actuator stroke with a 1e-10 m
-roundoff tolerance. The hip and torso switch span comes from `axes.yaml`
-and is centred between their mechanical limits. Other axes use the
-`limit_switch_offset` inset in metres (default `0.003`). This allows position
+roundoff tolerance. Each axis's switch span comes from `axes.yaml` and is
+centred between its mechanical limits. This allows position
 servos with gravity/tracking error to reach the switches within their reference
 bounds. The existing PD servos need a nonzero position error to hold residual
 gravity torque; in a trial, top stroke settled about 0.20 mm and bottom stroke about 2.62 mm short of

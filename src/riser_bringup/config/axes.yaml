@@ -1,24 +1,56 @@
 # Absolute bus positions and G5 serials read on riserms on 2026-12-03.
 # Verify rated torque against each installed motor nameplate before powered tests.
 enabled: [bottom]
-metres_per_revolution: 0.010
-max_velocity_m_s: 0.15
-# Footplate command cap in rad/s is this factor times max_velocity_m_s.
-footplate_rate_multiplier: 1.0
-max_travel_m: 0.180
-max_acceleration_m_s2: 0.5
-calibration_speed_m_s: 0.075
-# Measured full switch-to-switch stroke on both lateral axes.
-lateral_calibration_switch_span_m: 0.56
 # Set a verified positive separation limit to enable calibrated real ML.
 ml_max_separation_m: 0.1
 axes:
-  bottom: {position: 0, alias: 0, serial: 0x1601000f, rated_torque_nm: 1.3}
+  bottom:
+    position: 0
+    alias: 0
+    serial: 0x1601000f
+    rated_torque_nm: 1.3
+    metres_per_revolution: 0.010
+    max_velocity_m_s: 0.15
+    max_acceleration_m_s2: 2.6
+    max_travel_m: 0.180
+    max_angular_velocity_rad_s: 0.15
+    calibration_speed_m_s: 0.075
+    calibration_switch_span_m: 0.154
+    calibration_max_travel_m: 0.18
   hip:
-    {position: 1, alias: 0, serial: 0x0b0a000c, rated_torque_nm: 1.3,
-     calibration_max_travel_m: 0.60}
+    position: 1
+    alias: 0
+    serial: 0x0b0a000c
+    rated_torque_nm: 1.3
+    metres_per_revolution: 0.010
+    max_velocity_m_s: 0.30
+    max_acceleration_m_s2: 5.0
+    max_travel_m: 0.180
+    calibration_speed_m_s: 0.075
+    calibration_switch_span_m: 0.56
+    calibration_max_travel_m: 0.60
   torso:
-    {position: 2, alias: 0, serial: 0x16010005, rated_torque_nm: 1.3,
-     calibration_max_travel_m: 0.60}
+    position: 2
+    alias: 0
+    serial: 0x16010005
+    rated_torque_nm: 1.3
+    metres_per_revolution: 0.010
+    max_velocity_m_s: 0.30
+    max_acceleration_m_s2: 5.5
+    max_travel_m: 0.180
+    calibration_speed_m_s: 0.075
+    calibration_switch_span_m: 0.56
+    calibration_max_travel_m: 0.60
   # Retain the named top axis for mock runs. It is absent from this real chain.
-  top: {position: 3, alias: 0, serial: null, rated_torque_nm: null}
+  top:
+    position: 3
+    alias: 0
+    serial: null
+    rated_torque_nm: null
+    metres_per_revolution: 0.010
+    max_velocity_m_s: 0.40
+    max_acceleration_m_s2: 4.0
+    max_travel_m: 0.180
+    calibration_speed_m_s: 0.075
+    calibration_switch_span_m: 0.664
+    calibration_max_travel_m: 0.70

@@ -14,6 +14,8 @@ struct G5Axis {
   ec_slave_config_t *slave_ = nullptr;
   std::string name, key, midpoint_key;
   double rated_torque = NAN;
+  double speed_limit = 0.;
+  double position_scale = 0., velocity_scale = 0.;
   unsigned torque_offset{}, fault_offset{};
   unsigned cw_ = 0, target_ = 0, mode_ = 0, dio_ = 0, sw_ = 0, pos_ = 0,
            vel_ = 0, display_ = 0;

@@ -228,15 +228,15 @@ class RiserSystem final : public hardware_interface::SystemInterface {
     const int slaves = ecrt_master_sync_slave_clocks(master_);
     const unsigned mode = bottom_claim_;
     if (!stopping && (lateral_claim_.load() & MlCommand))
-      ml_.stage(speed_limit_);
+      ml_.stage(std::min(ml_.axes[0]->speed_limit, ml_.axes[1]->speed_limit));
     for (auto &a : axes_) {
       if (reference || slaves)
         a.guard_.trip();
       if (!stopping && mode > Linear && a.name == "bottom_motor")
         a.command_ = pitch_.carriage_command(mode == PitchPosition, a.position_,
-                                             speed_limit_);
-      a.stage(data_, commissioning_disabled_, stopping, speed_limit_,
-              velocity_scale_);
+                                             a.speed_limit);
+      a.stage(data_, commissioning_disabled_, stopping, a.speed_limit,
+              a.velocity_scale);
     }
     const int queued = ecrt_domain_queue(domain_);
     const int elm_queued = force_plates_ ? ecrt_domain_queue(elm_.domain) : 0;
@@ -613,6 +613,18 @@ public:
       for (auto &a : axes_) {
         const auto ring = integer(a.name + "_position");
         a.rated_torque = number(a.name + "_rated_torque_nm");
+        const auto speed_key = a.name + "_max_velocity_m_s";
+        a.speed_limit = info_.hardware_parameters.count(speed_key)
+                            ? number(speed_key) : speed_limit_;
+        const auto scale_key = a.name + "_units_per_m";
+        a.position_scale = position_scale_;
+        a.velocity_scale = velocity_scale_;
+        if (info_.hardware_parameters.count(scale_key))
+          a.position_scale = a.velocity_scale = number(scale_key);
+        if (!valid_scale(a.position_scale) || !valid_scale(a.velocity_scale) ||
+            !valid_scale(a.speed_limit) ||
+            !safe_velocity(a.speed_limit, a.speed_limit, a.velocity_scale))
+          throw std::invalid_argument("Invalid speed limit for " + a.name);
         if (!valid_scale(a.rated_torque))
           throw std::runtime_error("Missing motor rating: " + a.name);
         a.discovered = 1;
@@ -878,22 +890,22 @@ public:
       const bool io_ok = !time_result && !receive_result && !process_result &&
                          !domain_result && !slave_result;
       a.read(data_, io_ok, slave, domain, interval, dt, cycle_ns_,
-             commissioning_disabled_, position_scale_, velocity_scale_,
-             speed_limit_);
+             commissioning_disabled_, a.position_scale, a.velocity_scale,
+             a.speed_limit);
       if (has_ml_ && (&a == ml_.axes[0] || &a == ml_.axes[1]) &&
           (!a.feedback_valid || a.guard_.fault() ||
            (std::isfinite(a.calibration_midpoint) &&
             std::abs(a.position_ - previous_position) >
-                2 * speed_limit_ * std::max(dt, cycle_ns_ * 1e-9) +
-                    4 / position_scale_))) {
+                2 * a.speed_limit * std::max(dt, cycle_ns_ * 1e-9) +
+                    4 / a.position_scale))) {
         a.calibration_midpoint = NAN;
       }
       if (has_pitch_ && a.name == "bottom_motor") {
         // A reset or wrap can change the encoder coordinate while the PDOs
         // still look healthy. Include room for adjacent PDO timing and counts.
         const double max_step =
-            2 * speed_limit_ * std::max(dt, cycle_ns_ * 1e-9) +
-            4 / position_scale_;
+            2 * a.speed_limit * std::max(dt, cycle_ns_ * 1e-9) +
+            4 / a.position_scale;
         const bool reference_continuous =
             !pitch_.homed ||
             std::abs(a.position_ - previous_position) <= max_step;

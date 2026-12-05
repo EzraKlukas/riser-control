@@ -402,8 +402,10 @@ public:
       const double default_switch_offset =
           switch_offset == hardware_info.hardware_parameters.end()
               ? 0.003 : std::stod(switch_offset->second);
-      const auto lateral_span =
-          hardware_info.hardware_parameters.find("lateral_switch_span_m");
+      const auto spans =
+          hardware_info.hardware_parameters.find("motor_switch_spans_m");
+      std::istringstream switch_spans(
+          spans == hardware_info.hardware_parameters.end() ? "" : spans->second);
       if (hardware_info.joints.size() != kAngularInterfaceCount ||
           hardware_info.gpios.empty() ||
           hardware_info.gpios.size() > kLinearInterfaceCount)
@@ -456,9 +458,12 @@ public:
         const double travel =
             position_upper_limits_[joint] - position_lower_limits_[joint];
         double offset = default_switch_offset;
-        if ((axis == kin::TorsoLateral || axis == kin::HipLateral) &&
-            lateral_span != hardware_info.hardware_parameters.end())
-          offset = (travel - std::stod(lateral_span->second)) / 2.;
+        if (spans != hardware_info.hardware_parameters.end()) {
+          double span;
+          if (!(switch_spans >> span))
+            throw std::runtime_error("Invalid motor switch spans");
+          offset = (travel - span) / 2.;
+        }
         if (!std::isfinite(offset) || offset < 0. || 2 * offset >= travel)
           throw std::runtime_error("Invalid limit-switch offset");
         limit_switch_offsets_[axis] = offset;
