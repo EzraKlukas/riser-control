@@ -63,6 +63,7 @@ def setup(context):
     share = Path(get_package_share_directory("riser_bringup"))
     world = str(share / "worlds/riser_world.sdf")
     plot = LaunchConfiguration("plot").perform(context) == "true"
+    plot_telemetry = LaunchConfiguration("plot_telemetry").perform(context) == "true"
     wrench_input = LaunchConfiguration("wrench_input").perform(context) == "true"
     sim = backend == "gazebo"
     motor_axes = ("top", "torso", "hip", "bottom")
@@ -90,10 +91,6 @@ def setup(context):
         )
         manager = config["controller_manager"]["ros__parameters"]
         manager["calibration_controller"] = {"type": "riser_calibration/CalibrationController"}
-        manager["g5_plot"] = deepcopy(manager["joint_state_broadcaster"])
-        config["g5_plot"] = {
-            "ros__parameters": {"update_rate": 25, "use_urdf_to_filter": False, "use_local_topics": True}
-        }
         if human:
             participant = Path(get_package_share_directory("riser_human_balance"))
             pendulum = yaml.safe_load((participant / "config/pendulum.yaml").read_text())
@@ -165,7 +162,6 @@ def setup(context):
         cleanup.append(RegisterEventHandler(OnShutdown(on_shutdown=[
             OpaqueFunction(function=lambda context: Path(controllers).unlink(missing_ok=True))
         ])))
-    plot_telemetry = LaunchConfiguration("plot_telemetry").perform(context) == "true"
     # having parsed command line inputs, we parse urdf, first conforming the xml to the inputs.
     description = xacro.process_file(
         str(share / "urdf/riser.urdf.xacro"),
@@ -258,19 +254,16 @@ def setup(context):
                 package="riser_bringup",
                 executable="physical_states.py",
                 parameters=[{"use_sim_time": False}],
+                remappings=[("/joint_states", "/g5_plot/joint_states")],
             )
         )
-    # Load the ordinary broadcaster before controller-exported states exist,
-    # then activate the wrench provider before its dedicated consumer.
-    names = ["joint_state_broadcaster"]
+    names = ["g5_plot"] if motion or plot or plot_telemetry or not sim else []
     if spawn_chosen and (not sim or (not motion and mode.startswith("actuator_"))):
         names.append(chosen)
-    if motion:
-        names.append("g5_plot")
-    elif sim and spawn_chosen and not mode.startswith("actuator_"):
+    if sim and not motion and spawn_chosen and not mode.startswith("actuator_"):
         inactive.append(chosen)
     if sim:
-        names += ["ankle_wrench", "ankle_wrench_state_broadcaster"]
+        names.append("ankle_wrench")
         if plot or plot_telemetry:
             names.append("ankle_wrench_plot_broadcaster")
             actions.append(
@@ -349,7 +342,7 @@ def generate_launch_description():
                 "plot_telemetry",
                 default_value="false",
                 choices=["true", "false"],
-                description="Enable 25 Hz ankle-wrench plotting topics in Gazebo with plot:=false.",
+                description="Enable 25 Hz plotting topics in Gazebo with plot:=false.",
             ),
             DeclareLaunchArgument(
                 "coordinates_file",

@@ -470,12 +470,12 @@ trials leave the controller list empty. For the feedback trial, start the
 state-only broadcaster after OP and observe feedback for a minute.
 
 ```bash
-ros2 run controller_manager spawner joint_state_broadcaster \
+ros2 run controller_manager spawner g5_plot \
   --controller-manager /controller_manager --param-file "$RUN/controllers.yaml"
-timeout 10s ros2 topic echo --once /joint_states > "$RUN/joint-states.log"
-timeout 10s ros2 topic echo --once /dynamic_joint_states > "$RUN/dynamic-before.log"
+timeout 10s ros2 topic echo --once /g5_plot/joint_states > "$RUN/joint-states.log"
+timeout 10s ros2 topic echo --once /g5_plot/dynamic_joint_states > "$RUN/dynamic-before.log"
 sleep 60
-timeout 10s ros2 topic echo --once /dynamic_joint_states > "$RUN/dynamic-after.log"
+timeout 10s ros2 topic echo --once /g5_plot/dynamic_joint_states > "$RUN/dynamic-after.log"
 ```
 
 Expect stationary feedback and `ready=1` on healthy disabled exchange.

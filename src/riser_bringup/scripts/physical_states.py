@@ -2,7 +2,6 @@
 """Kinematic TF states for mock/RViz; Gazebo publishes actual physical states."""
 
 import json
-import math
 from pathlib import Path
 import rclpy
 from rclpy.node import Node
@@ -19,6 +18,12 @@ class PhysicalStates(Node):
         self.coordinates = json.loads(
             (p / "config/control_coordinates.json").read_text()
         )
+        a = self.coordinates["ml"]["anthropometry"]
+        leg = a["leg_length_per_height"]
+        self.ml_gain = a["participant_height_m"] * leg * a["com_height_per_height"] / (
+            2 * a["single_leg_mass_fraction"] * a["leg_com_from_ankle_per_height"]
+            + (a["pelvis_mass_fraction"] + a["torso_mass_fraction"]) * leg
+        )
         self.publisher = self.create_publisher(
             JointState, "/riser/physical_joint_states", 10
         )
@@ -33,10 +38,7 @@ class PhysicalStates(Node):
         out = JointState()
         out.header = msg.header
         values = {n: q[n] for n in self.coordinates["public_joints"]}
-        for s in ["torso", "hip"]:
-            values[s + "_lateral"] = self.coordinates["ml"]["height_m"][s] * math.tan(
-                q["ml_angle"]
-            )
+        values["torso_lateral"] = values["hip_lateral"] = self.ml_gain * q["ml_angle"]
         out.name = list(values)
         out.position = list(values.values())
         self.publisher.publish(out)

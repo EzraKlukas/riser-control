@@ -114,13 +114,11 @@ and torque at the surface centres in physical axes `(y_gz, x_gz, -z_gz)`.
 The wrench topics report in the Gazebo plate frames. See the [Gazebo interface reference](src/riser_gazebo/README.md#force-plate-state-interfaces).
 
 Gazebo bringup also runs `ankle_wrench`, exporting the combined wrench at the
-ankle midpoint in physical axes attached to the foot platform. Inspect all eight
-output states on `/ankle_wrench_state_broadcaster/dynamic_joint_states`, including
-`valid` and `sample_time`.
+ankle midpoint in physical axes attached to the foot platform.
 
 For plotting at 25 Hz, select
 `/ankle_wrench_plot_broadcaster/dynamic_joint_states` in PlotJuggler. This feed
-also includes the pre-perturbation ankle torque and measured subject mass.
+includes `valid`, `sample_time`, pre-perturbation ankle torque, and measured subject mass.
 In Gazebo, `plot_telemetry:=true` enables the feed with `plot:=false`. The
 real G5 launch enables it with `force_plates:=true`. Check the received rate with
 `ros2 topic hz /ankle_wrench_plot_broadcaster/dynamic_joint_states`. In Gazebo

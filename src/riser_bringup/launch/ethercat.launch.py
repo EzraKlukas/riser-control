@@ -264,11 +264,9 @@ def setup(context):
         if backend != "real":
             raise ValueError("ELM3604 force plates require the real backend")
         bringup_config = yaml.safe_load((config_directory / "controllers.yaml").read_text())
-        for name in ("ankle_wrench", "ankle_wrench_state_broadcaster",
-                     "ankle_wrench_plot_broadcaster", "inverted_pendulum"):
+        for name in ("ankle_wrench", "ankle_wrench_plot_broadcaster", "inverted_pendulum"):
             manager_params[name] = bringup_config["controller_manager"]["ros__parameters"][name]
-            if name in bringup_config:
-                config[name] = bringup_config[name]
+            config[name] = bringup_config[name]
         config["ankle_wrench"]["ros__parameters"].update(
             read_time_interface="RiserSystem/read_time", right_plate_enabled=False,
             fixed_flat_footplate=True,
@@ -337,15 +335,6 @@ def setup(context):
       <ros2_control name="RiserSystem" type="system"><hardware><plugin>{driver}</plugin>{parameters}
       <param name="calculate_dynamics">true</param><param name="cycle_ns">1000000</param></hardware>
       {"".join(resources)}</ros2_control></robot>"""
-    broadcaster = config["joint_state_broadcaster"]["ros__parameters"]
-    broadcaster.pop("joints", None)
-    broadcaster.pop("interfaces", None)
-    manager_params["g5_plot"] = deepcopy(manager_params["joint_state_broadcaster"])
-    config["g5_plot"] = {
-        "ros__parameters": dict(
-            deepcopy(broadcaster), update_rate=25, use_local_topics=True
-        )
-    }
     with NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as file:
         yaml.safe_dump(config, file)
         config = file.name
@@ -353,6 +342,7 @@ def setup(context):
         package="robot_state_publisher",
         executable="robot_state_publisher",
         parameters=[{"robot_description": ParameterValue(description, value_type=str)}],
+        remappings=[("joint_states", "/g5_plot/joint_states")],
         output="screen",
     )
 
@@ -387,29 +377,15 @@ def setup(context):
         publisher,
         manager,
     ]
-    if LaunchConfiguration("feedback").perform(context) == "true":
-        nodes.append(
-            Node(
-                package="controller_manager",
-                executable="spawner",
-                arguments=[
-                    "joint_state_broadcaster",
-                    "g5_plot",
-                    "--param-file",
-                    config,
-                ],
-                output="screen",
-            )
-        )
+    active = ["g5_plot"] if LaunchConfiguration("feedback").perform(context) == "true" else []
     if wrench_enabled:
+        active += ["ankle_wrench", "ankle_wrench_plot_broadcaster"]
+    if active:
         nodes.append(
             Node(
                 package="controller_manager",
                 executable="spawner",
-                arguments=[
-                    "ankle_wrench", "ankle_wrench_state_broadcaster",
-                    "ankle_wrench_plot_broadcaster", "--param-file", config,
-                ],
+                arguments=[*active, "--param-file", config],
                 output="screen",
             )
         )

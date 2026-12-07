@@ -63,8 +63,8 @@ Its inertial feedback uses acceleration delayed by one physics step. See
 Gazebo uses both simulated force plates. EtherCAT uses the left plate through
 the ELM3604 when launched with `force_plates:=true`. Both use
 `RiserSystem/read_time` and export the combined states under `ankle_wrench/`.
-Use `/ankle_wrench_state_broadcaster/dynamic_joint_states` in Gazebo, or the
-25 Hz `/ankle_wrench_plot_broadcaster/dynamic_joint_states` when enabled.
+Use `/ankle_wrench_plot_broadcaster/dynamic_joint_states` for 25 Hz plots.
+Use the EtherCAT cycle capture for full-rate hardware trials.
 
 The output origin is the approximate ankle midpoint, at the foot-platform pitch
 pivot. Its **physical axes rotate with the foot platform**: X left, Y forward,
@@ -147,20 +147,16 @@ using that reference in a trial.
 reconfiguration because they select state interfaces. `subject_mass_kg`
 is a measurement from the weighing service.
 
-Stop/deactivate the broadcaster and any other consumers before deactivating,
-unloading or reconfiguring the provider. The manager also treats the general
-`joint_state_broadcaster` (which selects all states) as a dependent consumer,
-even if it was activated before these outputs existed. Include it in the stop:
+Deactivate active consumers before reconfiguring `ankle_wrench`. If both plot
+broadcasters are running, stop them with the provider and restart them afterward.
 
 ```bash
 ros2 control switch_controllers --strict --deactivate \
-  ankle_wrench_state_broadcaster joint_state_broadcaster ankle_wrench
+  ankle_wrench_plot_broadcaster g5_plot ankle_wrench
 # Reactivate after any required reconfiguration:
 ros2 control switch_controllers --strict --activate \
-  ankle_wrench joint_state_broadcaster ankle_wrench_state_broadcaster
+  g5_plot ankle_wrench ankle_wrench_plot_broadcaster
 ```
-
-Include `ankle_wrench_plot_broadcaster` in both requests if it is running.
 
 Settings are cached at configuration:
 deactivate, edit parameters, then clean up/configure and reactivate the provider
@@ -170,7 +166,7 @@ is another way to load edited settings. Active parameter edits are rejected.
 ```bash
 ros2 param get /ankle_wrench same_scaling
 ros2 param dump /ankle_wrench
-ros2 topic echo /ankle_wrench_state_broadcaster/dynamic_joint_states
+ros2 topic echo /ankle_wrench_plot_broadcaster/dynamic_joint_states
 ros2 control list_controllers --verbose
 ros2 control view_controller_chains
 ```

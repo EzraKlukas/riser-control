@@ -393,7 +393,7 @@ EC=/opt/etherlab/bin/ethercat
 ros2 control list_controllers
 ros2 control list_hardware_interfaces
 # Feedback run only.
-ros2 topic echo --once /dynamic_joint_states
+ros2 topic echo --once /g5_plot/dynamic_joint_states
 ```
 
 With the launch still running, use the ordered shutdown helper.
@@ -432,8 +432,8 @@ confirm stationary, finite feedback with `ready=1`. Record the
 initial position.
 
 ```bash
-ros2 run riser_motion g5_trial start zero_hold /dynamic_joint_states /g5_plot/dynamic_joint_states
-ros2 topic echo /dynamic_joint_states
+ros2 run riser_motion g5_trial start zero_hold /g5_plot/dynamic_joint_states
+ros2 topic echo /g5_plot/dynamic_joint_states
 ```
 
 From another sourced terminal on the same ROS domain, confirm

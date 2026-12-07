@@ -94,7 +94,7 @@ The Gazebo export boundary maps to `top_motor`, `torso_motor`,
 `reverse_limit` and `forward_limit` are active-high, and `ready` and
 `feedback_valid` expose the simulated operational state. The GPIO names are
 ROS resources. The physical joints keep their model names.
-`joint_state_broadcaster.use_urdf_to_filter: false` includes the GPIO feedback
+`g5_plot.use_urdf_to_filter: false` includes the GPIO feedback
 in the joint state stream.
 
 The shared calibration controller measures both switches and installs the

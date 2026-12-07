@@ -126,12 +126,9 @@ Gazebo and EtherCAT take linear motor speed and profile acceleration limits
 from `riser_bringup/config/axes.yaml`. Angular profiles have separate limits.
 The host checks timing, feedback, limits, and the jog heartbeat.
 
-For plots or recording, use `/dynamic_joint_states` at the controller-manager
-rate or `/g5_plot/dynamic_joint_states` for the 25 Hz stream. EtherCAT with
-`force_plates:=true` also exposes full-rate processed wrench telemetry on
-`/ankle_wrench_state_broadcaster/dynamic_joint_states`. Check its `valid` and
-`sample_time` alongside the broadcaster's header. The real console's **Data**
-tab can record and export these ROS topics.
+Use `/g5_plot/dynamic_joint_states` for 25 Hz joint feedback and
+`/ankle_wrench_plot_broadcaster/dynamic_joint_states` for 25 Hz wrench feedback.
+Use the console's **Start full-rate capture** for EtherCAT trials.
 
 ## Record a synchronized EtherCAT trial
 

@@ -138,7 +138,7 @@ class Console(W.QWidget):
         self.last_wrench = None
         self.topics = self.field(
             data, "Record / export topics" if self.host else "Bag plot topics",
-            "/dynamic_joint_states",
+            "/g5_plot/dynamic_joint_states",
         )
         if self.host:
             data.addRow("ROS topic recorder", self.record_state)
