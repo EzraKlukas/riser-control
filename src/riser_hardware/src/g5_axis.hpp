@@ -22,6 +22,7 @@ struct G5Axis {
   double position_ = NAN, velocity_ = NAN, command_ = NAN, ready_ = 0,
          reverse_limit_ = NAN, forward_limit_ = NAN;
   double calibration_midpoint = NAN, calibration_half_travel = 0;
+  double virtual_half_travel = 0., virtual_position = 0., virtual_velocity = 0.;
   bool calibrating = false;
   double digital_inputs = NAN, feedback_valid = 0, statusword = NAN,
          controlword = NAN, operating_mode = NAN, fault_code = NAN,
@@ -137,6 +138,20 @@ struct G5Axis {
     }
     ready_ = guard_.observe(feedback, dt, cycle_ns_ * 1e-9, speed_limit_,
                             !commissioning_disabled_);
+    if (commissioning_disabled_) {
+      if (healthy && (feedback.status & 0x0004))
+        guard_.trip();
+      ready_ = ready_ && !guard_.fault() ? 2. : 0.;
+      velocity_ = ready_ ? virtual_velocity : 0.;
+      if (ready_)
+        virtual_position = std::clamp(virtual_position + velocity_ * dt,
+                                      -virtual_half_travel, virtual_half_travel);
+      position_ = virtual_position;
+      reverse_limit_ = position_ <= -virtual_half_travel;
+      forward_limit_ = position_ >= virtual_half_travel;
+      if ((velocity_ < 0 && reverse_limit_) || (velocity_ > 0 && forward_limit_))
+        velocity_ = 0.;
+    }
     host_fault = guard_.reason();
   }
 
@@ -145,16 +160,24 @@ struct G5Axis {
     const double command = claimed_ ? command_ : 0.;
     if (claimed_ && !safe_velocity(command, speed_limit, scale))
       guard_.trip();
-    const bool enabled =
-        !disabled && !stopping && ready_ >= 1 && !guard_.fault();
-    const uint16_t word = disabled ? 0
-                                   : control_word(EC_READ_U16(data_ + sw_),
-                                                  enabled, guard_.fault());
+    const bool enabled = !disabled && !stopping && ready_ >= 1 && !guard_.fault();
     if (command == 0)
       limit_blocked = false;
     if ((command > 0 && forward_limit_ != 0) ||
         (command < 0 && reverse_limit_ != 0))
       limit_blocked = true;
+    if (disabled) {
+      // The command only drives local feedback. Explicitly zero both drive PDOs.
+      EC_WRITE_U16(data_ + cw_, 0);
+      EC_WRITE_S32(data_ + target_, 0);
+      EC_WRITE_S8(data_ + mode_, 9);
+      virtual_velocity = !stopping && ready_ == 2 && !limit_blocked && !guard_.fault()
+                             ? std::llround(command * scale) / scale
+                             : 0.;
+      return;
+    }
+    const uint16_t word = control_word(EC_READ_U16(data_ + sw_), enabled,
+                                       guard_.fault());
     const int32_t target =
         enabled && ready_ == 2 && !limit_blocked
             ? static_cast<int32_t>(std::llround(command * scale))

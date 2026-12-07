@@ -111,6 +111,7 @@ def setup(context):
                 axis[key] = int(values[key], 0)
         joint = name + "_motor"
         values[joint + "_max_velocity_m_s"] = str(axis_speed)
+        values[joint + "_calibration_switch_span_m"] = str(switch_span)
         values[joint + "_units_per_m"] = str(MOTOR_ENCODER_COUNTS_PER_REV / metres_per_revolution)
         for key, value in axis.items():
             if backend == "real" and value is None:

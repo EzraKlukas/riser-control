@@ -141,7 +141,8 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
              {"alias", "0"},
              {"position", std::to_string(i)},
              {"serial", std::to_string(100 + i)},
-             {"rated_torque_nm", "1.3"}})
+             {"rated_torque_nm", "1.3"},
+             {"calibration_switch_span_m", ".12"}})
       info.hardware_parameters[joint.name + "_" + kv.first] = kv.second;
   }
   hardware_interface::ComponentInfo pitch;
@@ -186,9 +187,8 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
   if (hw.on_configure(state) != Callback::SUCCESS ||
       hw.on_activate(state) != Callback::SUCCESS)
     return 3;
-  const auto expected = inhibited ? Result::ERROR : Result::OK;
-  if (hw.prepare_command_mode_switch(keys, {}) != expected ||
-      hw.perform_command_mode_switch(keys, {}) != expected)
+  if (hw.prepare_command_mode_switch(keys, {}) != Result::OK ||
+      hw.perform_command_mode_switch(keys, {}) != Result::OK)
     return 4;
   auto commands = hw.export_command_interfaces();
   auto states = hw.export_state_interfaces();
@@ -200,7 +200,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
   const auto period = rclcpp::Duration::from_seconds(.001);
   for (unsigned i = 0; i < enabled; ++i) {
     auto &offset = slaves[i].offsets;
-    EC_WRITE_U16(domain.bytes.data() + offset.at(0x6041), 0x27);
+    EC_WRITE_U16(domain.bytes.data() + offset.at(0x6041), inhibited ? 0x40 : 0x27);
     EC_WRITE_S8(domain.bytes.data() + offset.at(0x6061), 9);
     EC_WRITE_S32(domain.bytes.data() + offset.at(0x6064), 50);
     EC_WRITE_S32(domain.bytes.data() + offset.at(0x606c), 1);
@@ -218,10 +218,21 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
             (inhibited ? 0 : (i % 2 ? -500 : 500)))
       return 6;
   }
+  if (inhibited) {
+    hw.read(rclcpp::Time(0), period);
+    for (unsigned i = 0; i < enabled; ++i) {
+      const auto velocity = std::find_if(states.begin(), states.end(), [&](const auto &s) {
+        return s.get_name() == keys[i];
+      });
+      if (velocity == states.end() ||
+          velocity->get_optional().value_or(NAN) != (i % 2 ? -.5 : .5))
+        return 28;
+    }
+  }
   if (pitch_state(0) || pitch_state(1) || pitch_state(2) ||
       hw.prepare_command_mode_switch({angular_rate}, keys) != Result::ERROR)
     return 11;
-  if (calibrated && !inhibited) {
+  if (calibrated) {
     auto calibration = keys;
     for (unsigned i = 0; i < enabled; ++i) {
       const auto motor = keys[i].substr(0, keys[i].find('/'));
@@ -229,7 +240,8 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
       calibration.push_back(motor + "/calibration_half_travel");
     }
     if (hw.perform_command_mode_switch(calibration, keys) != Result::OK ||
-        !commands[1].set_value(.05) || !commands[2].set_value(.06))
+        !commands[0].set_value(0.) ||
+        !commands[1].set_value(inhibited ? 0. : .05) || !commands[2].set_value(.06))
       return 20;
     hw.read(rclcpp::Time(0), period);
     using namespace riser_kinematics;
@@ -237,8 +249,9 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
     if (model.configure(canonical_geometry()[FootPitch], {-0.45, 0.20}) != Error::None)
       return 12;
     const double slope = -model.forward(0).jacobian;
-    if (slope <= 0 || pitch_state(2) != 1 || std::abs(pitch_state(0)) > 1e-10 ||
-        std::abs(pitch_state(1) - .001 / slope) > 1e-10 ||
+    if (slope <= 0 || pitch_state(2) != 1 ||
+        (!inhibited && (std::abs(pitch_state(0)) > 1e-10 ||
+                        std::abs(pitch_state(1) - .001 / slope) > 1e-10)) ||
         hw.prepare_command_mode_switch({angle, angular_rate}, calibration) != Result::ERROR ||
         hw.prepare_command_mode_switch({angle, keys.front()}, calibration) != Result::ERROR ||
         hw.prepare_command_mode_switch({angle}, {}) != Result::ERROR ||
@@ -271,9 +284,18 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
       hw.read(rclcpp::Time(0), period);
       if (pitch_state(2) != 0)
         return 22;
+    } else {
+      if (!commands[enabled * 3 + 1].set_value(.08))
+        return 29;
+      hw.write(rclcpp::Time(0), period);
+      hw.read(rclcpp::Time(0), period);
+      if (pitch_state(2) != 1 || !(pitch_state(1) > 0.) ||
+          EC_READ_U16(domain.bytes.data() + slaves[0].offsets.at(0x6040)) != 0 ||
+          EC_READ_S32(domain.bytes.data() + slaves[0].offsets.at(0x60ff)) != 0)
+        return 29;
     }
   }
-  if (enabled == 3 && !inhibited) {
+  if (enabled == 3) {
     const std::string ml = "ml_angle/velocity";
     if (hw.prepare_command_mode_switch({ml}, keys) != Result::ERROR)
       return 26;
@@ -285,7 +307,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
       return 26;
     for (unsigned i : {1U, 2U}) {
       if (!commands[3 * i].set_value(0.) ||
-          !commands[3 * i + 1].set_value(.05) ||
+          !commands[3 * i + 1].set_value(inhibited ? 0. : .05) ||
           !commands[3 * i + 2].set_value(.06))
         return 26;
     }
@@ -298,19 +320,29 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
     const auto target = [&](unsigned i) {
       return EC_READ_S32(domain.bytes.data() + slaves[i].offsets.at(0x60ff));
     };
-    if (target(1) <= 0 || target(1) != target(2))
+    if (inhibited ? (target(1) != 0 || target(2) != 0)
+                  : (target(1) <= 0 || target(1) != target(2)))
       return 27;
-    EC_WRITE_S32(domain.bytes.data() + slaves[1].offsets.at(0x6064), 54);
-    hw.read(rclcpp::Time(0), period);
-    hw.write(rclcpp::Time(0), period);
-    const auto separation = std::find_if(
-        states.begin(), states.end(), [](const auto &state) {
-          return state.get_name() == "ml_angle/separation_limit";
-        });
-    if (separation == states.end() ||
-        separation->get_optional().value_or(0.) != 1. ||
-        target(1) <= 0 || target(1) != target(2))
-      return 27;
+    if (inhibited) {
+      hw.read(rclcpp::Time(0), period);
+      const auto rate = std::find_if(states.begin(), states.end(), [&](const auto &s) {
+        return s.get_name() == ml;
+      });
+      if (rate == states.end() || !(rate->get_optional().value_or(0.) > 0.))
+        return 30;
+    } else {
+      EC_WRITE_S32(domain.bytes.data() + slaves[1].offsets.at(0x6064), 54);
+      hw.read(rclcpp::Time(0), period);
+      hw.write(rclcpp::Time(0), period);
+      const auto separation = std::find_if(
+          states.begin(), states.end(), [](const auto &state) {
+            return state.get_name() == "ml_angle/separation_limit";
+          });
+      if (separation == states.end() ||
+          separation->get_optional().value_or(0.) != 1. ||
+          target(1) <= 0 || target(1) != target(2))
+        return 27;
+    }
   }
   complete = false;
   hw.read(rclcpp::Time(0), period);

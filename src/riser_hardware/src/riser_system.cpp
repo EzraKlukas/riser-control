@@ -615,7 +615,8 @@ public:
         a.rated_torque = number(a.name + "_rated_torque_nm");
         const auto speed_key = a.name + "_max_velocity_m_s";
         a.speed_limit = info_.hardware_parameters.count(speed_key)
-                            ? number(speed_key) : speed_limit_;
+                            ? number(speed_key)
+                            : speed_limit_;
         const auto scale_key = a.name + "_units_per_m";
         a.position_scale = position_scale_;
         a.velocity_scale = velocity_scale_;
@@ -627,6 +628,11 @@ public:
           throw std::invalid_argument("Invalid speed limit for " + a.name);
         if (!valid_scale(a.rated_torque))
           throw std::runtime_error("Missing motor rating: " + a.name);
+        if (commissioning_disabled_) {
+          a.virtual_half_travel = number(a.name + "_calibration_switch_span_m") / 2.;
+          if (!valid_scale(a.virtual_half_travel))
+            throw std::invalid_argument("Invalid switch span for " + a.name);
+        }
         a.discovered = 1;
         a.slave_ =
             ecrt_master_slave_config(master_, 0, ring, kOmronVendor, product);
@@ -684,6 +690,7 @@ public:
       a.ready_ = a.feedback_valid = 0;
       a.guard_.reset();
       a.stats_ = {};
+      a.virtual_position = a.virtual_velocity = 0.;
       if (has_ml_ && (&a == ml_.axes[0] || &a == ml_.axes[1])) {
         a.calibrating = false;
         a.calibration_midpoint = NAN;
@@ -758,15 +765,8 @@ public:
         (lateral_claim_.load() & ~lateral_commands(stop)) | lateral_start;
     if ((lateral_next & MlCommand) && (lateral_next & ~MlCommand))
       return hardware_interface::return_type::ERROR;
-    if ((lateral_start & MlCommand) &&
-        (commissioning_disabled_ || !has_ml_ || !ml_valid_.load()))
+    if ((lateral_start & MlCommand) && (!has_ml_ || !ml_valid_.load()))
       return hardware_interface::return_type::ERROR;
-    if (commissioning_disabled_ && incoming)
-      return hardware_interface::return_type::ERROR;
-    for (const auto &a : axes_)
-      if (commissioning_disabled_ &&
-          std::find(start.begin(), start.end(), a.key) != start.end())
-        return hardware_interface::return_type::ERROR;
     return hardware_interface::return_type::OK;
   }
   hardware_interface::return_type

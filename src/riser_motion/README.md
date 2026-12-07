@@ -59,6 +59,13 @@ Proceed to powered operation using the
 With `commissioning_disabled:=0`, hardware activation can release the brakes.
 Each unclaimed drive commands zero velocity and reports `ready=2` once
 operation is enabled.
+
+For a dry run on the live bus, launch with `commissioning_disabled:=1` and
+`load_motion_inactive:=true`. Run calibration and switch controllers as usual.
+The controller-facing motion and limit switches are virtual, using the switch
+spans in `axes.yaml`. The drives receive a zero controlword and zero velocity
+target. Drive diagnostics and ELM wrench feedback still come from hardware.
+
 The console’s ordered shutdown releases active motor controllers and puts all
 supported G5 drives on the selected master into PREOP before releasing the
 master. Fault reset offers selected-drive and all-drive actions. Reset requires

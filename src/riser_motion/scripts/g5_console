@@ -308,7 +308,11 @@ class Console(W.QWidget):
         self.commissioning_disabled = (
             self.real and self.hw.get("commissioning_disabled", "1") == "1"
         )
-        status = "Inhibited" if self.commissioning_disabled else "Motion permitted"
+        status = (
+            "Simulated motion (drives inhibited)"
+            if self.commissioning_disabled
+            else "Motion permitted"
+        )
         self.inhibit_status.setText(status if self.real else "Simulation")
         self.gazebo = hw.findtext("plugin") == "riser_gazebo/AngularSystem"
         self.rings = {
@@ -387,7 +391,7 @@ class Console(W.QWidget):
                 return {
                     0: "Unavailable or faulted",
                     1: "Healthy, disabled",
-                    2: "Healthy, operation enabled",
+                    2: "Healthy, simulated motion" if self.commissioning_disabled else "Healthy, operation enabled",
                 }.get(x, "Unknown")
             if k == "host_fault":
                 causes = (
@@ -745,8 +749,6 @@ class Console(W.QWidget):
 
     def jog(self, cancel, preview=None):
         self.require_backend()
-        if self.commissioning_disabled and not cancel and not preview:
-            raise ValueError("G5 motion is inhibited by this launch")
         axis = self.axis.currentText()
         name = self.profile_name()
         if not name:
