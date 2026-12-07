@@ -14,7 +14,7 @@ axes:
     max_acceleration_m_s2: 2.6
     max_travel_m: 0.180
     max_angular_velocity_rad_s: 0.15
-    calibration_speed_m_s: 0.075
+    calibration_speed_m_s: 0.02
     calibration_switch_span_m: 0.154
     calibration_max_travel_m: 0.18
   hip:

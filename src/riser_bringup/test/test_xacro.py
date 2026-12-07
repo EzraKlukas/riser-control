@@ -6,10 +6,12 @@ import xml.etree.ElementTree as E
 from ament_index_python.packages import get_package_share_directory
 import xacro
 import pytest
+import yaml
 
 
 def test_angular_interfaces_and_shared_geometry():
     share = Path(get_package_share_directory("riser_bringup"))
+    axes = yaml.safe_load((share / "config/axes.yaml").read_text())["axes"]
     signatures = []
     plugins = {
         "none": None,
@@ -38,13 +40,17 @@ def test_angular_interfaces_and_shared_geometry():
                 for name in expected_gpios:
                     assert root.find(f"joint[@name='{name}']") is None
                 if backend == "gazebo":
+                    motor_order = ("top", "torso", "hip", "bottom")
                     spans = control.findtext("hardware/param[@name='motor_switch_spans_m']")
-                    assert list(map(float, spans.split())) == [0.664, 0.56, 0.56, 0.154]
-                    for axis, span in zip(("top", "torso", "hip", "bottom"), spans.split()):
+                    assert list(map(float, spans.split())) == [
+                        axes[axis]["calibration_switch_span_m"] for axis in motor_order
+                    ]
+                    for axis in motor_order:
                         gpio = control.find(f"gpio[@name='{axis}_motor']")
-                        assert gpio.findtext("param[@name='calibration_switch_span_m']") == span
-                        assert float(gpio.findtext("param[@name='calibration_speed_m_s']")) == 0.075
-                        assert float(gpio.findtext("param[@name='calibration_max_travel_m']")) >= float(span)
+                        for key in ("calibration_switch_span_m", "calibration_speed_m_s",
+                                    "calibration_max_travel_m"):
+                            assert float(gpio.findtext(f"param[@name='{key}']")) == axes[axis][key]
+                        assert float(gpio.findtext("param[@name='velocity_limit']")) == axes[axis]["max_velocity_m_s"]
                 for j in control.findall("joint") + control.findall("gpio"):
                     commands = ["position", "velocity"] if backend == "gazebo" else [mode]
                     if j.tag == "gpio":
