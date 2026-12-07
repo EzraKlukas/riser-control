@@ -17,7 +17,11 @@ inline constexpr std::int64_t MaxTorqueDelayMs = 1000;
 // will expand, sub state-machines as necessary.
 // services the main mechanism for switching between states.
 enum PendulumState {
-  INACTIVE, HOLDING, PENDULUM_ACTIVE, RETURN_TO_HOME, RETURN_TO_NEUTRAL
+  INACTIVE,
+  HOLDING,
+  PENDULUM_ACTIVE,
+  RETURN_TO_HOME,
+  RETURN_TO_NEUTRAL
 };
 
 struct TorqueSample {
@@ -193,7 +197,8 @@ public:
       state_ = requested;
       state_seconds_s = 0.;
       if (is_returning(state_))
-        return_target_rad_ = state_ == RETURN_TO_HOME ? c.home_position_rad : 0.;
+        return_target_rad_ =
+            state_ == RETURN_TO_HOME ? c.home_position_rad : 0.;
     }
 
     switch (state_) {
@@ -344,9 +349,8 @@ private:
       const double hard_limit =
           side > 0. ? c.hard_upper_angle_rad : c.hard_lower_angle_rad;
       // Reserve one sample of measured travel and half the remaining room.
-      const double room =
-          std::max(0., side * (hard_limit - theta) -
-                           std::max(0., outward_rate) * dt);
+      const double room = std::max(0., side * (hard_limit - theta) -
+                                           std::max(0., outward_rate) * dt);
       const double ceiling = room / (2. * ramp_time_s); // max speed
       rate_command_rad_s_ =
           side *
@@ -377,7 +381,7 @@ private:
   double state_seconds_s = 0.;
   double return_target_rad_ = 0.;
   // One second at 1 kHz with room for faster reads and jitter.
-  std::array<TimedTorque, 2048> torque_history_{};
+  std::array<TimedTorque, 1028> torque_history_{};
   std::size_t torque_next_ = 0, torque_count_ = 0;
   Configuration configuration_;
 };

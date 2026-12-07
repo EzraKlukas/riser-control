@@ -75,7 +75,8 @@ public:
     const bool enabled = operation_enabled(f.status);
     // G5 reports mode 0 while servo operation is disabled (I576 A-1-5).
     const bool valid_mode = f.mode == 9 || (!enabled && f.mode == 0);
-    if ((expect_enable && enabled_ && !enabled) || (f.status & 0x006f) == 0x0007)
+    if ((expect_enable && enabled_ && !enabled) ||
+        (f.status & 0x006f) == 0x0007)
       trip(4);
     enabled_ = expect_enable && enabled;
     if (f.status & 8)

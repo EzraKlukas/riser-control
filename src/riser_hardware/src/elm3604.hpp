@@ -52,7 +52,8 @@ struct Elm3604 {
         ecrt_slave_config_dc(slave, 0x0700, 1000000, 0, 20000, 0))
       return false;
 
-    // Keep the fixed SM3 maps. Read bipolar amplifier outputs with IEPE bias off.
+    // Keep the fixed SM3 maps. Read bipolar amplifier outputs with IEPE bias
+    // off.
     constexpr uint16_t bipolar_10v = 97;
     for (unsigned i = 0; i < channel_field.size(); ++i) {
       const uint16_t settings = 0x8000 + 16 * i;
@@ -114,7 +115,8 @@ struct Elm3604 {
         if (previous_counter[i] >= 0)
           counter_delta[i] = (counter + 4 - previous_counter[i]) % 4;
       }
-      // Bit 12 announces a new diagnostic message, independently of PDO validity.
+      // Bit 12 announces a new diagnostic message, independently of PDO
+      // validity.
       fresh &= previous_counter[i] >= 0 && counter != previous_counter[i] &&
                (header & 0xff) == 1 && !(header & 0x2700);
       previous_counter[i] = counter;

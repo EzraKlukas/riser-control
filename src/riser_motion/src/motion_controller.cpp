@@ -213,8 +213,10 @@ public:
                                        speed_cap_, duration_cap_);
                   plan.measure_position_offsets(position_mode_);
                   if (!settings_.position_envelope &&
-                      std::max(-plan.min_offset, plan.max_offset) >= settings_.max_travel)
-                    throw std::invalid_argument("CSV excursion from start exceeds travel cap");
+                      std::max(-plan.min_offset, plan.max_offset) >=
+                          settings_.max_travel)
+                    throw std::invalid_argument(
+                        "CSV excursion from start exceeds travel cap");
                   if (position_mode_ || settings_.position_envelope) {
                     const auto envelope = settings_.position_envelope.value_or(
                         PositionEnvelope{lower_position_, upper_position_});

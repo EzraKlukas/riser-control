@@ -17,14 +17,24 @@ constexpr auto TorqueBefore = "torque.x_before_perturbation";
 static_assert(std::atomic<double>::is_always_lock_free);
 constexpr auto CsvPath = "perturbation.csv_path";
 const std::vector<std::string> LiveParameters{
-    "ankle_to_left_plate_origin", "ankle_to_right_plate_origin",
-    "left_wrench_gain", "right_wrench_gain", "ankle_wrench_gain",
-    "scaling", "same_scaling", "custom_transformation",
-    "left_wrench_transformation", "right_wrench_transformation",
-    "symmetric_wrench_transformation", "same_transformation",
-    "matrix_transformation", "perturbation.multisine_peak_nm",
-    "perturbation.multisine_low_hz", "perturbation.multisine_high_hz",
-    "perturbation.csv_sample_period_s", CsvPath};
+    "ankle_to_left_plate_origin",
+    "ankle_to_right_plate_origin",
+    "left_wrench_gain",
+    "right_wrench_gain",
+    "ankle_wrench_gain",
+    "scaling",
+    "same_scaling",
+    "custom_transformation",
+    "left_wrench_transformation",
+    "right_wrench_transformation",
+    "symmetric_wrench_transformation",
+    "same_transformation",
+    "matrix_transformation",
+    "perturbation.multisine_peak_nm",
+    "perturbation.multisine_low_hz",
+    "perturbation.multisine_high_hz",
+    "perturbation.csv_sample_period_s",
+    CsvPath};
 
 std::vector<double> load_csv(const std::string &path) {
   if (path.empty())
@@ -65,7 +75,8 @@ const char *WrenchAggregationController::prepare_configuration(
       values[found - LiveParameters.begin()] = change;
   }
   const auto read = [&](const char *name) -> const rclcpp::Parameter & {
-    const auto found = std::find(LiveParameters.begin(), LiveParameters.end(), name);
+    const auto found =
+        std::find(LiveParameters.begin(), LiveParameters.end(), name);
     return values.at(found - LiveParameters.begin());
   };
   logic::Parameters parameters;
@@ -87,22 +98,26 @@ const char *WrenchAggregationController::prepare_configuration(
       read("symmetric_wrench_transformation").as_double_array();
   parameters.same_transformation = read("same_transformation").as_bool();
   parameters.matrix_transformation = read("matrix_transformation").as_bool();
-  if (const auto *error = logic::WrenchAggregationLogic::prepare(parameters, next.wrench))
+  if (const auto *error =
+          logic::WrenchAggregationLogic::prepare(parameters, next.wrench))
     return error;
 
   logic::PerturbationParameters perturbation;
-  perturbation.multisine_peak_nm = read("perturbation.multisine_peak_nm").as_double();
-  perturbation.multisine_low_hz = read("perturbation.multisine_low_hz").as_double();
-  perturbation.multisine_high_hz = read("perturbation.multisine_high_hz").as_double();
+  perturbation.multisine_peak_nm =
+      read("perturbation.multisine_peak_nm").as_double();
+  perturbation.multisine_low_hz =
+      read("perturbation.multisine_low_hz").as_double();
+  perturbation.multisine_high_hz =
+      read("perturbation.multisine_high_hz").as_double();
   perturbation.csv_sample_period_s =
       read("perturbation.csv_sample_period_s").as_double();
   const auto &path = read(CsvPath).as_string();
   next.loaded_csv = std::atomic_load(&cached_csv_);
-  const bool reload = changes.empty() ||
-                      std::any_of(changes.begin(), changes.end(),
-                                  [](const auto &change) {
-                                    return change.get_name() == CsvPath;
-                                  });
+  const bool reload =
+      changes.empty() ||
+      std::any_of(changes.begin(), changes.end(), [](const auto &change) {
+        return change.get_name() == CsvPath;
+      });
   if (path.empty()) {
     next.loaded_csv.reset();
   } else if (reload || !next.loaded_csv || next.loaded_csv->path != path) {
@@ -213,7 +228,8 @@ Callback WrenchAggregationController::on_init() {
                 continue;
               result.reason = "Use measure_mass to update the measured mass";
             } else if (std::find(LiveParameters.begin(), LiveParameters.end(),
-                                 parameter.get_name()) != LiveParameters.end()) {
+                                 parameter.get_name()) !=
+                       LiveParameters.end()) {
               publish_candidate_ = true;
               continue;
             } else if (active_.load()) {
@@ -226,7 +242,8 @@ Callback WrenchAggregationController::on_init() {
           }
           if (publish_candidate_) {
             try {
-              if (const auto *error = prepare_configuration(candidate_, parameters)) {
+              if (const auto *error =
+                      prepare_configuration(candidate_, parameters)) {
                 result.reason = error;
                 return result;
               }
@@ -243,7 +260,8 @@ Callback WrenchAggregationController::on_init() {
           if (publish_candidate_) {
             std::atomic_store(&cached_csv_, candidate_.loaded_csv);
             configurations_[write_slot_] = std::move(candidate_);
-            write_slot_ = middle_slot_.exchange(write_slot_ | Pending) & ~Pending;
+            write_slot_ =
+                middle_slot_.exchange(write_slot_ | Pending) & ~Pending;
           }
         });
     using Tare = std_srvs::srv::SetBool;
@@ -387,7 +405,8 @@ WrenchAggregationController::on_configure(const rclcpp_lifecycle::State &) {
       return Callback::ERROR;
     }
     plate_count_ = node->get_parameter("right_plate_enabled").as_bool() ? 2 : 1;
-    fixed_flat_footplate_ = node->get_parameter("fixed_flat_footplate").as_bool();
+    fixed_flat_footplate_ =
+        node->get_parameter("fixed_flat_footplate").as_bool();
     read_time_interface_name_ =
         node->get_parameter("read_time_interface").as_string();
     cycle_capture_prefix_ =
@@ -445,9 +464,11 @@ WrenchAggregationController::on_activate(const rclcpp_lifecycle::State &) {
     read_time_interface_ = &*found;
   }
   if (!fixed_flat_footplate_) {
-    const auto foot_pitch = std::find_if(
-        state_interfaces_.begin(), state_interfaces_.end(),
-        [](const auto &interface) { return interface.get_name() == FootPitch; });
+    const auto foot_pitch =
+        std::find_if(state_interfaces_.begin(), state_interfaces_.end(),
+                     [](const auto &interface) {
+                       return interface.get_name() == FootPitch;
+                     });
     if (foot_pitch == state_interfaces_.end()) {
       RCLCPP_ERROR(get_node()->get_logger(), "Missing state interface %s",
                    FootPitch);
@@ -618,7 +639,8 @@ Return WrenchAggregationController::update_and_write_commands(
   if (logic_.capture_needs_flat_plate())
     foot_pitch_rad = fixed_flat_footplate_
                          ? 0.
-                         : foot_pitch_interface_->get_optional(1).value_or(logic::Unavailable);
+                         : foot_pitch_interface_->get_optional(1).value_or(
+                               logic::Unavailable);
   const auto playback = playback_.load();
   if (playback == Playback::Requested)
     playback_.store(Playback::Running);

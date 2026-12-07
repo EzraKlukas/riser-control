@@ -35,7 +35,8 @@ inline void validate_topology(const std::vector<AxisAddress> &axes,
     if (drive.vendor != 0x83 || drive.product != 4 ||
         drive.revision != 0x20001 || drive.alias != a.alias ||
         (a.serial && drive.serial != a.serial) ||
-        (!a.serial && (ring.size() - peripherals.size() != 1 || a.name != "bottom_motor")))
+        (!a.serial &&
+         (ring.size() - peripherals.size() != 1 || a.name != "bottom_motor")))
       throw std::runtime_error(
           "G5 identity mismatch or uncommissioned serial: " + a.name);
   }
