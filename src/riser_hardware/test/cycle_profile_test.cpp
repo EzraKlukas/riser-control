@@ -17,6 +17,7 @@ int main() {
     return 1;
   using riser_hardware::CapturePhase;
   using riser_hardware::CycleProfile;
+  using riser_hardware::TimestampWords;
   try {
     CycleProfile profile;
     const auto *vancouver = std::chrono::locate_zone("America/Vancouver");
@@ -32,9 +33,15 @@ int main() {
     const std::regex capture_name(R"(ethercat_[0-9]{8}T[0-9]{6}_[23])");
     for (unsigned session = 0; session < 2; ++session) {
       double position = 2., command = 0., staged = 0., wrench = 0.;
+      TimestampWords timestamp;
+      // The low bits would be lost if stored as one DynamicJointState double.
+      constexpr uint64_t dc_ns = 0xfedcba9876543211;
+      timestamp.set(dc_ns);
       const auto path = profile.start(
           directory,
           {{"drive", "position", &position},
+           {"ethercat_slave_0", "dc_0910_ns_lo", &timestamp.lo},
+           {"ethercat_slave_0", "dc_0910_ns_hi", &timestamp.hi},
            {"drive", "command", &command, CapturePhase::Command},
            {"drive", "staged", &staged, CapturePhase::Send},
            {"ankle_wrench", "force.z", &wrench, CapturePhase::Send}},
@@ -70,7 +77,11 @@ int main() {
                                      states.interface_names.end(), name);
         return states.values.at(field - states.interface_names.begin());
       };
-      if (bag.has_next() ||
+      const auto low =
+          static_cast<uint64_t>(value("ethercat_slave_0", "dc_0910_ns_lo"));
+      const auto high =
+          static_cast<uint64_t>(value("ethercat_slave_0", "dc_0910_ns_hi"));
+      if (((high << 32) | low) != dc_ns || bag.has_next() ||
           message.header.stamp.sec * INT64_C(1000000000) +
                   message.header.stamp.nanosec !=
               acquisition ||

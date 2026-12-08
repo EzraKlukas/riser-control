@@ -1,4 +1,6 @@
+#include "controller_timing.hpp"
 #include "cycle_profile.hpp"
+#include "dc_profile.hpp"
 #include "elm3604.hpp"
 #include "footplate_pitch.hpp"
 #include "g5_axis.hpp"
@@ -17,6 +19,7 @@
 #include <riser_hardware/g5_topology.hpp>
 #include <riser_kinematics/command_mode.hpp>
 #include <set>
+#include <sstream>
 #include <std_srvs/srv/trigger.hpp>
 #include <stdexcept>
 #include <string>
@@ -97,6 +100,13 @@ class RiserSystem final : public hardware_interface::SystemInterface {
   unsigned disabled_cycles_ = 0;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr shutdown_service_;
   CycleProfile profile_;
+  DcProfile dc_profile_;
+  ControllerTiming controller_timing_;
+  double controller_timing_available_ = 0;
+  uint64_t send_sequence_ = 0;
+  double receive_sequence_ = NAN, staged_sequence_ = NAN;
+  double app_time_offset_ns_ = NAN, ref_sync_offset_ns_ = NAN;
+  double send_call_offset_ns_ = NAN;
   std::mutex capture_mutex_;
   std::string capture_directory_, capture_path_;
   using Trigger = std_srvs::srv::Trigger;
@@ -131,7 +141,7 @@ class RiserSystem final : public hardware_interface::SystemInterface {
       throw std::invalid_argument(key);
     return static_cast<uint32_t>(v);
   }
-  void check_topology() {
+  std::vector<G5Identity> check_topology() {
     ec_master_info_t bus{};
     if (ecrt_master(master_, &bus))
       throw std::runtime_error("Cannot read EtherCAT master inventory");
@@ -195,6 +205,7 @@ class RiserSystem final : public hardware_interface::SystemInterface {
                                 found->ring < detected.size() &&
                                 !peripherals.count(found->ring);
     }
+    return detected;
   }
   static bool is_force_plate(const std::string &name) {
     return name == "left_force_plate" || name == "right_force_plate";
@@ -209,6 +220,7 @@ class RiserSystem final : public hardware_interface::SystemInterface {
       capture_directory_.clear();
     }
     master_ = nullptr;
+    send_sequence_ = 0;
     domain_ = nullptr;
     epoch_ = {};
     elm_ = {};
@@ -234,7 +246,13 @@ class RiserSystem final : public hardware_interface::SystemInterface {
         .count();
   }
 
-  int send(bool stopping, Clock::time_point deadline = {}) {
+  static double offset_ns(Clock::time_point time, Clock::time_point origin) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(time - origin)
+        .count();
+  }
+
+  int send(bool stopping, Clock::time_point deadline = {},
+           bool profiling = false) {
     const unsigned mode = bottom_claim_;
     if (!stopping && (lateral_claim_.load() & MlCommand))
       ml_.stage(std::min(ml_.axes[0]->speed_limit, ml_.axes[1]->speed_limit));
@@ -269,7 +287,14 @@ class RiserSystem final : public hardware_interface::SystemInterface {
     if (elm_queued)
       elm_.clear();
 
+    if (profiling)
+      send_call_offset_ns_ = offset_ns(Clock::now(), last_);
     const int sent = ecrt_master_send(master_);
+    ++send_sequence_;
+    if (profiling) {
+      staged_sequence_ = send_sequence_;
+      ref_sync_offset_ns_ = reference ? NAN : offset_ns(now, last_);
+    }
     for (auto &a : axes_) {
       if (queued || sent) {
         a.guard_.trip();
@@ -289,6 +314,23 @@ class RiserSystem final : public hardware_interface::SystemInterface {
     auto bindings = state_bindings<StateBinding>();
     const auto command = CapturePhase::Command;
     const auto sent = CapturePhase::Send;
+    dc_profile_.bind(bindings);
+    bindings.emplace_back("ethercat", "receive_send_sequence", &receive_sequence_);
+    bindings.emplace_back("ethercat", "staged_send_sequence", &staged_sequence_,
+                          sent);
+    bindings.emplace_back("ethercat", "application_time_from_read_ns",
+                          &app_time_offset_ns_);
+    bindings.emplace_back("ethercat", "reference_target_from_read_ns",
+                          &ref_sync_offset_ns_, sent);
+    bindings.emplace_back("ethercat", "send_call_from_read_ns",
+                          &send_call_offset_ns_, sent);
+    bindings.emplace_back("controller_timing", "available",
+                          &controller_timing_available_);
+    bindings.emplace_back("controller_timing", "unlisted_updates",
+                          &controller_timing_.unlisted_updates, command);
+    for (const auto &entry : controller_timing_.entries)
+      bindings.emplace_back("controller_update_ns", entry.name,
+                            &entry.update_ns, command);
     bindings.emplace_back("ethercat", "motor_wkc", &motor_wkc_);
     bindings.emplace_back("ethercat", "motor_wc_state", &motor_wc_state_);
     bindings.emplace_back("ethercat", "read_error_mask", &read_errors_);
@@ -334,6 +376,8 @@ class RiserSystem final : public hardware_interface::SystemInterface {
       bindings.emplace_back("ethercat", "elm_wkc", &elm_.wkc);
       bindings.emplace_back("ethercat", "elm_wc_state", &elm_.wc_state);
       bindings.emplace_back("ethercat", "elm_operational", &elm_.operational);
+      bindings.emplace_back("elm", "channel_1_6005_ns_lo", &elm_.timestamp.lo);
+      bindings.emplace_back("elm", "channel_1_6005_ns_hi", &elm_.timestamp.hi);
       for (size_t i = 0; i < elm_.headers.size(); ++i) {
         const auto channel = "channel_" + std::to_string(i + 1);
         bindings.emplace_back("elm", channel + "_status", &elm_.headers[i]);
@@ -633,7 +677,27 @@ public:
       master_ = ecrt_request_master(integer("master_index"));
       if (!master_)
         throw std::runtime_error("request master failed");
-      check_topology();
+      const auto slaves = check_topology();
+      const bool capture = info_.hardware_parameters.count("profile_dir") &&
+                           !info_.hardware_parameters.at("profile_dir").empty();
+      if (capture) {
+        const int result = dc_profile_.configure(master_, slaves, kOmronVendor,
+                                                 kRotaryG5Product);
+        if (result)
+          RCLCPP_WARN(rclcpp::get_logger("riser_system"),
+                      "Cyclic DC register capture unavailable (%d)", result);
+        controller_timing_available_ = ControllerTiming::available();
+        if (!controller_timing_available_)
+          RCLCPP_WARN(rclcpp::get_logger("riser_system"),
+                      "Controller update timing hook unavailable");
+        controller_timing_.entries.clear();
+        const auto names = info_.hardware_parameters.find("profile_controllers");
+        if (names != info_.hardware_parameters.end()) {
+          std::istringstream input(names->second);
+          for (std::string name; input >> name;)
+            controller_timing_.entries.push_back({std::move(name), 0.});
+        }
+      }
       domain_ = ecrt_master_create_domain(master_);
       if (!domain_)
         throw std::runtime_error("Cannot create PDO domain");
@@ -675,12 +739,16 @@ public:
            !elm_.configure(
                master_, terminal_position_,
                info_.hardware_parameters.at("elm_left_matrix"),
-               info_.hardware_parameters.at("elm_gain_excitation"))))
+               info_.hardware_parameters.at("elm_gain_excitation"), capture)))
         throw std::runtime_error("Cannot configure the ELM3604 input domain");
       if (ecrt_master_activate(master_) || !(data_ = ecrt_domain_data(domain_)))
         throw std::runtime_error("master activation failed");
       if (force_plates_ && !(elm_.data = ecrt_domain_data(elm_.domain)))
         throw std::runtime_error("Missing ELM3604 process data");
+      if (capture && force_plates_ &&
+          (elm_.timestamp_lo < 0 || elm_.timestamp_hi < 0))
+        RCLCPP_WARN(rclcpp::get_logger("riser_system"),
+                    "ELM SM3 does not provide both 0x6005 timestamp words");
       setup_capture();
       if (auto node = get_node(); node && !shutdown_service_) {
         shutdown_service_ = node->create_service<std_srvs::srv::Trigger>(
@@ -739,6 +807,7 @@ public:
   }
   hardware_interface::CallbackReturn
   on_deactivate(const rclcpp_lifecycle::State &) override {
+    controller_timing_.end_cycle();
     if (data_)
       send(true);
     shutdown_confirmed_ = false;
@@ -968,6 +1037,12 @@ public:
       shutdown_confirmed_ = disabled_cycles_ >= kDisabledConfirmationCycles;
     }
     if (profiling) {
+      dc_profile_.capture(master_, !receive_result);
+      receive_sequence_ = !receive_result && send_sequence_
+                              ? static_cast<double>(send_sequence_)
+                              : NAN;
+      app_time_offset_ns_ = time_result ? NAN : offset_ns(tick, now);
+      controller_timing_.begin_cycle();
       motor_wkc_ = domain_result ? NAN : domain.working_counter;
       motor_wc_state_ =
           domain_result ? NAN : static_cast<double>(domain.wc_state);
@@ -980,6 +1055,7 @@ public:
   }
   hardware_interface::return_type write(const rclcpp::Time &,
                                         const rclcpp::Duration &) override {
+    controller_timing_.end_cycle();
     if (!active_)
       return hardware_interface::return_type::OK;
     const bool profiling = profile_.running();
@@ -989,7 +1065,7 @@ public:
     if (profiling)
       profile_.commands();
     const auto deadline = std::exchange(send_deadline_, Clock::time_point::min());
-    const int errors = send(stopping, deadline);
+    const int errors = send(stopping, deadline, profiling);
     if (profiling) {
       record_outputs(stopping);
       profile_.write(entry, errors);

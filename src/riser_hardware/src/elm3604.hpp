@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cycle_profile.hpp"
+
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -25,13 +27,15 @@ struct Elm3604 {
   std::array<double, 3> uv_per_v_per_count{};
   std::array<std::array<double, 6>, 6> matrix{};
   std::array<double, 6> left{};
+  int timestamp_lo = -1, timestamp_hi = -1;
+  TimestampWords timestamp;
   double valid = 0, left_mask = 0b001110;
   double wkc = NAN, wc_state = NAN, operational = 0;
   std::array<double, 3> headers{}, counter_delta{};
 
   bool configure(ec_master_t *master, unsigned position,
                  const std::string &coefficients,
-                 const std::string &amplifier) {
+                 const std::string &amplifier, bool capture) {
     std::istringstream input(coefficients);
     for (auto &row : matrix)
       for (double &value : row)
@@ -72,6 +76,14 @@ struct Elm3604 {
       status[i] = header;
       sample[i] = value;
     }
+    if (capture) {
+      // Live ELM3604-0002 rev 0x00130002 SM3 assignment contains 0x1a10.
+      // Use its default fixed map and leave the terminal's assignments alone.
+      timestamp_lo =
+          ecrt_slave_config_reg_pdo_entry(slave, 0x6005, 1, domain, nullptr);
+      timestamp_hi =
+          ecrt_slave_config_reg_pdo_entry(slave, 0x6005, 2, domain, nullptr);
+    }
     return true;
   }
 
@@ -85,6 +97,7 @@ struct Elm3604 {
     if (profile) {
       wkc = wc_state = NAN;
       operational = 0;
+      timestamp = {};
       headers.fill(NAN);
       counter_delta.fill(NAN);
     }
@@ -104,6 +117,10 @@ struct Elm3604 {
         !state.operational) {
       clear();
       return;
+    }
+    if (profile && timestamp_lo >= 0 && timestamp_hi >= 0) {
+      timestamp.lo = EC_READ_U32(data + timestamp_lo);
+      timestamp.hi = EC_READ_U32(data + timestamp_hi);
     }
     bool fresh = true;
     std::array<double, 6> signals{};

@@ -1,6 +1,7 @@
 """Named rotary G5 axes sharing one master and the commissioned CSV scaling."""
 
 import json
+import os
 from copy import deepcopy
 from math import isfinite
 from pathlib import Path
@@ -8,7 +9,7 @@ from tempfile import NamedTemporaryFile
 from xml.sax.saxutils import escape
 
 import yaml
-from ament_index_python.packages import get_package_share_directory
+from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
@@ -321,6 +322,16 @@ def setup(context):
             f'<state_interface name="{field}"/>' for field in fields.split()
         )
         resources.append(f'<sensor name="left_force_plate">{interfaces}</sensor>')
+    manager_env = {"MALLOC_ARENA_MAX": "2"} if backend == "real" else {}
+    if values["profile_dir"]:
+        values["profile_controllers"] = " ".join(
+            sorted(name for name, spec in manager_params.items()
+                   if isinstance(spec, dict) and "type" in spec)
+        )
+        timing = Path(get_package_prefix("riser_hardware")) / "lib/libriser_controller_timing.so"
+        manager_env["LD_PRELOAD"] = " ".join(
+            filter(None, (str(timing), os.environ.get("LD_PRELOAD")))
+        )
     parameters = "".join(
         f'<param name="{key}">{escape(value)}</param>'
         for key, value in values.items()
@@ -359,7 +370,7 @@ def setup(context):
         package="controller_manager",
         executable="ros2_control_node",
         parameters=[config],
-        additional_env={"MALLOC_ARENA_MAX": "2"} if backend == "real" else {},
+        additional_env=manager_env,
         remappings=[("robot_description", "/robot_description")],
         output="screen",
         on_exit=manager_exit,

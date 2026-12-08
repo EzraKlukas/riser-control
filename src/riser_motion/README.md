@@ -173,7 +173,7 @@ ros2 run riser_motion g5_trial verify <finalized-trial-name>
 
 Omitting `profile_dir` disables full-rate capture. Omitting
 `capture_on_start:=false` starts capture at launch for startup profiling.
-Allow roughly 4.7 MB/s for the three-axis and ELM configuration. If the recorder
+Allow roughly 7 MB/s for the three-axis and ELM configuration. If the recorder
 is active when the hardware is unconfigured, it drains and finalizes at
 cleanup. Use **Ordered G5 shutdown** or
 `bash src/riser_hardware/scripts/shutdown_g5_drives.sh --stop-controllers`
@@ -190,6 +190,9 @@ EtherCAT receive. The MCAP index uses that same timestamp.
 | Drive, transmission and raw ELM feedback | Hardware read. Use `feedback_valid` and `valid` when interpreting the values. The original motor `controlword` field describes the preceding send. |
 | `command_*`, calibration and claim fields | Command-interface values at hardware write entry, after controller update and manager command limiting. Check `velocity_claimed` and the angular claim masks before using values from inactive interfaces. `cycle/command_after_acquisition_ns` is the elapsed monotonic time from acquisition to write entry. Add it to the header stamp to estimate the command timestamp. |
 | `pdo_controlword`, `pdo_target_velocity_counts_s`, `pdo_mode` | Values staged for the current frame after mapping and interlocks. A successful host send does not attest to drive latching. Check `cycle/write_error_mask`. |
+| `controller_update_ns/<controller>` | Jazzy's measured duration of each synchronous controller's update. Zero means it did not run in this row, including inactive controllers and ticks skipped by lower-rate controllers. A triggered update with unavailable timing is NaN, including asynchronous controllers and updates that threw. The real launch takes the controller names from its assembled controller YAML. `controller_timing/available` verifies that the timing hook loaded, and `unlisted_updates` counts any invocations outside that list. |
+| `ethercat_slave_<ring-position>` | DC register results from the send identified by `ethercat/receive_send_sequence`. `dc_0910` is the ESC's frame-latched DC time and `sync0_0990` is the G5's next SYNC0. Each has raw timestamp words, register width, reply WKC and one-based transmit frame number. |
+| `elm/channel_1_6005_ns_lo`, `_hi` | The ELM's channel 1 sample timestamp in the received PDO. The commissioned ELM3604-0002 revision `0x00130002` already assigns its `0x1a10` timestamp PDO in SM3. Channels convert simultaneously and the live map provides the timestamp for channel 1. |
 | `ankle_wrench` | Aggregator exports from this cycle, including its own `sample_time`, `valid`, pre-perturbation torque and subject mass. `updated=0` marks a cycle without a complete aggregator update. Perturbation playback, multisine, tare/mass capture and configuration revision are included. |
 
 The footplate command claim bits are 1 for carriage velocity, 2 for pitch
@@ -203,8 +206,51 @@ completion to write entry, and `read_to_send_ns` includes the current send
 and staged-output snapshot. Mask bits 0 through 4 are application time,
 receive, motor domain process, motor domain state and slave state for
 `read_error_mask`. For `write_error_mask` they are reference sync, slave
-sync, motor queue, ELM queue and send. EtherCAT WKC states are 0 for zero,
+sync, motor queue, ELM queue and send. Bit 5 marks a missed send deadline. EtherCAT WKC states are 0 for zero,
 1 for incomplete and 2 for complete.
+
+Add `ethercat/application_time_from_read_ns`,
+`reference_target_from_read_ns` or `send_call_from_read_ns` to
+`cycle/read_entry_monotonic_ns` to recover the current row's scheduled
+application time, DC reference target or host send-call time. To match those
+values to a received PDO and its register reads, join the current row's
+`receive_send_sequence` to the transmitting row's `staged_send_sequence`.
+
+### Capture distributed clocks
+
+The [cyclic DC profiling patch](../riser_hardware/patches/igh-1.6.13-cyclic-dc-profile.patch)
+adds read-only FPRD datagrams to IgH 1.6.13
+(`61cc654f5b721ddd54df0f58bdd34106d91c5359`). Apply it in the IgH source
+tree with `git apply /path/to/igh-1.6.13-cyclic-dc-profile.patch` and build
+with the [bench's existing native igc and kernel options](../../reports/riserms-ethercat-commissioning.md).
+The patch requires the matching Linux master module and userspace
+`libethercat.so.1`. The application picks up the extension from the library
+it loads. A staged library can be selected with `LD_LIBRARY_PATH`. Stock IgH
+still records controller, PDO and host timing fields and reports the unavailable
+register capture in `ethercat/dc_profile_result` (zero means the exchange API
+succeeded). The master queues diagnostic reads only during a capture.
+
+Reconstruct each 64-bit timestamp as `(int(hi) << 32) | int(lo)` before
+subtracting. For 32-bit registers use modular subtraction on the low words.
+Use WKC 1 and matching frame numbers. A missing register response has NaN
+values and a zero-width register is unavailable. Wait for OP, valid/fresh
+ELM data with a nonzero timestamp and settled DC before interpreting the
+differences. An acknowledged
+`0x0990` can read zero before a SYNC0 pulse is scheduled. On the bench,
+the ELM reached OP with complete WKC while reporting zero samples and a zero
+timestamp. Repowering the terminal restored valid samples and advancing timestamps
+with the same PDO and DC settings.
+
+For the ELM, compare its `0x0910` against `0x6005` on the same receive row for
+an approximate sample age at frame arrival. For each G5, compare its
+`0x0990` against its `0x0910` on that row for the interval from the frame latch
+to the reported next pulse. The ESC's `0x0910` includes the DC delay behavior,
+and a SyncManager output buffer can commit only after a valid frame ends.
+Allow for these effects when translating the differences into command margin.
+The three-G5 plus ELM capture adds eight 20-byte datagrams, or 12.8 µs of
+serialization at 100 Mbit/s when carried in the same frame. Use the reported
+frame numbers to detect spillover. See the [ESC register description](https://download.beckhoff.com/download/document/io/ethercat-development-products/ethercat_esc_datasheet_sec2_registers_v3.3.pdf)
+and [ELM360x technical data](https://infosys.beckhoff.com/content/1033/elm3xxx/3275194379.html).
 
 Open [bag_timing.ipynb](../../reports/bag_timing.ipynb) to check sequence
 continuity and timing. Use the [EtherCAT timing review](../../reports/ethercat-timing-review.html)

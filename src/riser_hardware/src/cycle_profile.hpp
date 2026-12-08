@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -10,6 +11,14 @@
 #include <vector>
 
 namespace riser_hardware {
+struct TimestampWords {
+  double lo = NAN, hi = NAN;
+  void set(uint64_t ns, bool wide = true) {
+    lo = static_cast<uint32_t>(ns);
+    hi = wide ? static_cast<double>(static_cast<uint32_t>(ns >> 32)) : NAN;
+  }
+};
+
 enum class CapturePhase { Read, Command, Send };
 
 struct StateBinding {
@@ -40,7 +49,7 @@ public:
 
 private:
   static constexpr size_t kCapacity = 8192;
-  static constexpr size_t kMaxStates = 192;
+  static constexpr size_t kMaxStates = 256;
   struct Sample {
     int64_t acquisition_ns = 0;
     int64_t entry_ns = 0, interval_ns = 0, read_ns = 0, update_ns = 0;
