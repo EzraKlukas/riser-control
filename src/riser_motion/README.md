@@ -71,6 +71,16 @@ supported G5 drives on the selected master into PREOP before releasing the
 master. Fault reset offers selected-drive and all-drive actions. Reset requires
 an idle master and disabled operation on the targeted drives.
 
+On Jazzy, the console switches state-only controllers on the mock backend
+through the manager’s service thread. Motion switches use the cyclic path
+because the backends share command-mode state with the control loop.
+Real and Gazebo state interfaces also share storage with cyclic I/O.
+
+The EtherCAT backend targets its send at half the configured cycle. If command
+preparation misses the deadline or the wait overshoots by more than 5% of a
+cycle, it sends disabled outputs and latches a cycle timing fault.
+Bit 5 of the capture’s `cycle/write_error_mask` marks this condition.
+
 ## Calibrate and balance
 
 1. In **System**, activate `calibration_controller` with the motion

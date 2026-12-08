@@ -2,6 +2,7 @@
 """Laptop Qt operator console for the RISER Jazzy manager."""
 
 import argparse
+import json
 import math
 import os
 import shlex
@@ -252,6 +253,7 @@ class Console(W.QWidget):
             ListHardwareInterfaces, "/controller_manager/list_hardware_interfaces"
         )
         self.snapshot = {}
+        self.state_only_controllers = set()
         self.pending = {}
         self.param_client = None
         self.param_key = ""
@@ -304,7 +306,9 @@ class Console(W.QWidget):
         if hw is None:
             return
         self.hw = {p.get("name"): p.text for p in hw.findall("param")}
-        self.real = hw.findtext("plugin") == "riser_hardware/RiserSystem"
+        plugin = hw.findtext("plugin")
+        self.real = plugin == "riser_hardware/RiserSystem"
+        self.mock = plugin == "mock_components/GenericSystem"
         self.commissioning_disabled = (
             self.real and self.hw.get("commissioning_disabled", "1") == "1"
         )
@@ -314,7 +318,7 @@ class Console(W.QWidget):
             else "Motion permitted"
         )
         self.inhibit_status.setText(status if self.real else "Simulation")
-        self.gazebo = hw.findtext("plugin") == "riser_gazebo/AngularSystem"
+        self.gazebo = plugin == "riser_gazebo/AngularSystem"
         self.rings = {
             k.removesuffix("_position"): int(v, 0)
             for k, v in self.hw.items()
@@ -477,6 +481,8 @@ class Console(W.QWidget):
         ]:
             if not client.service_is_ready():
                 self.snapshot[key] = "Unavailable"
+                if key == "controllers":
+                    self.state_only_controllers.clear()
                 if key in self.pending:
                     self.pending.pop(key).cancel()
                 continue
@@ -485,6 +491,12 @@ class Console(W.QWidget):
                 continue
             if future and future.result():
                 res = future.result()
+                if key == "controllers":
+                    self.state_only_controllers = {
+                        c.name for c in res.controller
+                        if c.state in ("active", "inactive")
+                        and not c.is_chainable and not c.required_command_interfaces
+                    }
                 self.snapshot[key] = (
                     "\n".join(f"{c.name}  {c.state}" for c in res.controller)
                     if key == "controllers"
@@ -859,12 +871,22 @@ class Console(W.QWidget):
 
     def lifecycle(self, k):
         self.require_backend()
-        name = self.controller.text()
+        name = self.controller.text().strip()
+        if k in ("activate", "deactivate"):
+            args = ["ros2", "control", "switch_controllers", "--strict"]
+            # GenericSystem also changes its cyclic control mode on a claim.
+            if not (getattr(self, "mock", False) and name in self.state_only_controllers):
+                args.append("--activate-asap")
+            self.run([*args, "--" + k, name])
+            return
+        if k == "configure":
+            self.run(["timeout", "8s", "ros2", "service", "call",
+                      "/controller_manager/configure_controller",
+                      "controller_manager_msgs/srv/ConfigureController",
+                      json.dumps({"name": name})])
+            return
         args = {
             "load": ["load_controller", name],
-            "configure": ["set_controller_state", name, "inactive"],
-            "activate": ["set_controller_state", name, "active"],
-            "deactivate": ["set_controller_state", name, "inactive"],
             "unconfigure": ["set_controller_state", name, "unconfigured"],
             "unload": ["unload_controller", name],
         }

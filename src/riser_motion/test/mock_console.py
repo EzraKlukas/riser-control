@@ -95,17 +95,7 @@ def check(axes):
                 assert window.graph.toPlainText() != previous_graph
                 assert scrollbar.value() == 2
                 for state in ("active", "inactive"):
-                    subprocess.run(
-                        [
-                            "ros2",
-                            "control",
-                            "set_controller_state",
-                            "motor_profile",
-                            state,
-                        ],
-                        check=True,
-                        timeout=10,
-                    )
+                    window.lifecycle("activate" if state == "active" else "deactivate")
                     until(
                         lambda state=state: (
                             "motor_profile  " + state in window.graph.toPlainText()
@@ -157,6 +147,15 @@ def check(axes):
                         == 7.0
                     )
                 )
+                until(lambda: "g5_plot" in window.state_only_controllers)
+                window.controller.setText("g5_plot")
+                for action, state in (("deactivate", "inactive"), ("activate", "active")):
+                    window.lifecycle(action)
+                    until(lambda: f"g5_plot  {state}" in window.graph.toPlainText())
+                log.seek(0)
+                assert log.read().count(
+                    "Requested controller switch from non-realtime loop"
+                ) >= 2
                 print(
                     axes,
                     "GUI, CLI parameter and claim updates, signed jog, cancel and heartbeat expiry passed",
