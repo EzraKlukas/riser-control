@@ -2,6 +2,7 @@
 // device.
 #include "../src/riser_system.cpp"
 #include <array>
+#include <thread>
 #include <unordered_map>
 
 struct ec_master {};
@@ -19,6 +20,7 @@ ec_domain domain;
 std::array<ec_slave_config, 4> slaves;
 unsigned count = 0;
 bool complete = true;
+uint64_t application_ns = 0, reference_ns = 0;
 } // namespace
 
 ec_master_t *ecrt_request_master(unsigned index) {
@@ -73,11 +75,17 @@ int ecrt_slave_config_dc(ec_slave_config_t *, uint16_t assign, uint32_t cycle,
                          int32_t shift, uint32_t, int32_t) {
   return assign == 0x0300 && cycle == 1000000 && shift == 650000 ? 0 : -1;
 }
-int ecrt_master_activate(ec_master_t *) { return 0; }
+int ecrt_master_activate(ec_master_t *) {
+  application_ns = reference_ns = 0;
+  return 0;
+}
 uint8_t *ecrt_domain_data(const ec_domain_t *d) {
   return const_cast<uint8_t *>(d->bytes.data());
 }
-int ecrt_master_application_time(ec_master_t *, uint64_t) { return 0; }
+int ecrt_master_application_time(ec_master_t *, uint64_t time) {
+  application_ns = time;
+  return 0;
+}
 int ecrt_master_receive(ec_master_t *) { return 0; }
 int ecrt_domain_process(ec_domain_t *) { return 0; }
 int ecrt_domain_state(const ec_domain_t *, ec_domain_state_t *state) {
@@ -89,7 +97,10 @@ int ecrt_slave_config_state(const ec_slave_config_t *,
   state->operational = 1;
   return 0;
 }
-int ecrt_master_sync_reference_clock(ec_master_t *) { return 0; }
+int ecrt_master_sync_reference_clock_to(ec_master_t *, uint64_t time) {
+  reference_ns = time;
+  return 0;
+}
 int ecrt_master_sync_slave_clocks(ec_master_t *) { return 0; }
 int ecrt_domain_queue(ec_domain_t *) { return 0; }
 int ecrt_master_send(ec_master_t *) { return 0; }
@@ -198,6 +209,15 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
   const std::string angle = "foot_plate_pitch/position";
   const std::string angular_rate = "foot_plate_pitch/velocity";
   const auto period = rclcpp::Duration::from_seconds(.001);
+  const auto tick = [] {
+    return std::chrono::steady_clock::time_point(
+        std::chrono::nanoseconds(application_ns));
+  };
+  const auto read_cycle = [&] {
+    if (application_ns)
+      std::this_thread::sleep_until(tick() + std::chrono::milliseconds(1));
+    hw.read(rclcpp::Time(0), period);
+  };
   for (unsigned i = 0; i < enabled; ++i) {
     auto &offset = slaves[i].offsets;
     EC_WRITE_U16(domain.bytes.data() + offset.at(0x6041), inhibited ? 0x40 : 0x27);
@@ -208,7 +228,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
       return 5;
   }
   complete = true;
-  hw.read(rclcpp::Time(0), period);
+  read_cycle();
   hw.write(rclcpp::Time(0), period);
   for (unsigned i = 0; i < enabled; ++i) {
     auto &offset = slaves[i].offsets;
@@ -219,7 +239,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
       return 6;
   }
   if (inhibited) {
-    hw.read(rclcpp::Time(0), period);
+    read_cycle();
     for (unsigned i = 0; i < enabled; ++i) {
       const auto velocity = std::find_if(states.begin(), states.end(), [&](const auto &s) {
         return s.get_name() == keys[i];
@@ -243,7 +263,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
         !commands[0].set_value(0.) ||
         !commands[1].set_value(inhibited ? 0. : .05) || !commands[2].set_value(.06))
       return 20;
-    hw.read(rclcpp::Time(0), period);
+    read_cycle();
     using namespace riser_kinematics;
     Axis model;
     if (model.configure(canonical_geometry()[FootPitch], {-0.45, 0.20}) != Error::None)
@@ -262,6 +282,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
       for (double rate : {-.08, .08}) {
         if (!commands[enabled * 3 + 1].set_value(rate))
           return 14;
+        read_cycle();
         hw.write(rclcpp::Time(0), period);
         if (EC_READ_S32(target) != std::lround(1000 * slope * rate))
           return 15;
@@ -269,6 +290,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
       if (hw.perform_command_mode_switch({angle}, {angular_rate}) != Result::OK ||
           !commands[enabled * 3].set_value(.01))
         return 16;
+      read_cycle();
       hw.write(rclcpp::Time(0), period);
       if (EC_READ_S32(target) != std::lround(2000 * model.forward(-.01).position) ||
           EC_READ_S32(target) <= 0)
@@ -277,18 +299,18 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
       // complete working counter and operation-enabled drive feedback.
       auto *encoder = domain.bytes.data() + slaves[0].offsets.at(0x6064);
       EC_WRITE_S32(encoder, 20);
-      hw.read(rclcpp::Time(0), period);
+      read_cycle();
       if (pitch_state(2) != 0)
         return 21;
       EC_WRITE_S32(encoder, 50);
-      hw.read(rclcpp::Time(0), period);
+      read_cycle();
       if (pitch_state(2) != 0)
         return 22;
     } else {
       if (!commands[enabled * 3 + 1].set_value(.08))
         return 29;
       hw.write(rclcpp::Time(0), period);
-      hw.read(rclcpp::Time(0), period);
+      read_cycle();
       if (pitch_state(2) != 1 || !(pitch_state(1) > 0.) ||
           EC_READ_U16(domain.bytes.data() + slaves[0].offsets.at(0x6040)) != 0 ||
           EC_READ_S32(domain.bytes.data() + slaves[0].offsets.at(0x60ff)) != 0)
@@ -311,7 +333,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
           !commands[3 * i + 2].set_value(.06))
         return 26;
     }
-    hw.read(rclcpp::Time(0), period);
+    read_cycle();
     if (hw.prepare_command_mode_switch({ml}, {}) != Result::ERROR ||
         hw.perform_command_mode_switch({ml}, calibration) != Result::OK ||
         !commands[3 * enabled].set_value(.02))
@@ -324,7 +346,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
                   : (target(1) <= 0 || target(1) != target(2)))
       return 27;
     if (inhibited) {
-      hw.read(rclcpp::Time(0), period);
+      read_cycle();
       const auto rate = std::find_if(states.begin(), states.end(), [&](const auto &s) {
         return s.get_name() == ml;
       });
@@ -332,7 +354,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
         return 30;
     } else {
       EC_WRITE_S32(domain.bytes.data() + slaves[1].offsets.at(0x6064), 54);
-      hw.read(rclcpp::Time(0), period);
+      read_cycle();
       hw.write(rclcpp::Time(0), period);
       const auto separation = std::find_if(
           states.begin(), states.end(), [](const auto &state) {
@@ -344,8 +366,20 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
         return 27;
     }
   }
+  const auto previous_tick = application_ns;
+  std::this_thread::sleep_until(tick() + std::chrono::milliseconds(3));
+  read_cycle();
+  const auto elapsed_ns = application_ns - previous_tick;
+  if (elapsed_ns < 3000000 || elapsed_ns % 1000000 != 0)
+    return 31;
+  std::this_thread::sleep_until(tick() + std::chrono::milliseconds(1));
+  hw.write(rclcpp::Time(0), period);
+  if (reference_ns < application_ns + 1000000 ||
+      EC_READ_U16(domain.bytes.data() + slaves[0].offsets.at(0x6040)) !=
+          (inhibited ? 0 : riser_hardware::kShutdownWord))
+    return 32;
   complete = false;
-  hw.read(rclcpp::Time(0), period);
+  read_cycle();
   hw.write(rclcpp::Time(0), period);
   if (pitch_state(0) || pitch_state(1) || pitch_state(2) ||
       hw.prepare_command_mode_switch({angular_rate}, {angle}) != Result::ERROR)

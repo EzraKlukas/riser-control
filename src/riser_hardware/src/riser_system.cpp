@@ -20,6 +20,7 @@
 #include <std_srvs/srv/trigger.hpp>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace riser_hardware {
@@ -30,7 +31,8 @@ constexpr char kFootplate[] = "foot_plate_pitch";
 constexpr char kMl[] = "ml_angle";
 constexpr unsigned MlCommand = 4;
 constexpr unsigned kDisabledConfirmationCycles = 5;
-constexpr int kMotorWriteErrors = 0b10111; // Exclude the ELM queue bit.
+constexpr int kMotorWriteErrors = 0b10111; // Exclude the ELM queue and timing bits.
+constexpr int kLateWrite = 1 << 5;
 
 unsigned lateral_commands(const std::vector<std::string> &keys) {
   unsigned modes = 0;
@@ -66,6 +68,7 @@ unsigned bottom_commands(const std::vector<std::string> &keys) {
 } // namespace
 
 class RiserSystem final : public hardware_interface::SystemInterface {
+  using Clock = std::chrono::steady_clock;
   ec_master_t *master_ = nullptr;
   ec_domain_t *domain_ = nullptr;
   uint8_t *data_ = nullptr;
@@ -75,6 +78,7 @@ class RiserSystem final : public hardware_interface::SystemInterface {
        has_pitch_velocity_ = false;
   std::atomic<bool> pitch_valid_{false};
   double read_time_s_ = NAN, read_time_monotonic_s_ = NAN;
+  Clock::time_point epoch_{}, send_deadline_ = Clock::time_point::min();
   rclcpp::Clock acquisition_clock_{RCL_SYSTEM_TIME};
   std::atomic<unsigned> bottom_claim_{0};
   LateralPair ml_;
@@ -108,7 +112,7 @@ class RiserSystem final : public hardware_interface::SystemInterface {
   double pitch_claim_ = 0, ml_claim_ = 0, recording_shutdown_ = 0;
   double motor_wkc_ = NAN, motor_wc_state_ = NAN, read_errors_ = 0;
   std::array<double, 4> slave_al_state_{};
-  std::chrono::steady_clock::time_point last_{};
+  Clock::time_point last_{};
   double number(const std::string &key) {
     const auto &s = info_.hardware_parameters.at(key);
     size_t end = 0;
@@ -206,6 +210,7 @@ class RiserSystem final : public hardware_interface::SystemInterface {
     }
     master_ = nullptr;
     domain_ = nullptr;
+    epoch_ = {};
     elm_ = {};
     pitch_ = {};
     pitch_valid_ = false;
@@ -223,25 +228,47 @@ class RiserSystem final : public hardware_interface::SystemInterface {
     data_ = nullptr;
   }
 
-  int send(bool stopping) {
-    const int reference = ecrt_master_sync_reference_clock(master_);
-    const int slaves = ecrt_master_sync_slave_clocks(master_);
+  static uint64_t clock_ns(Clock::time_point time) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               time.time_since_epoch())
+        .count();
+  }
+
+  int send(bool stopping, Clock::time_point deadline = {}) {
     const unsigned mode = bottom_claim_;
     if (!stopping && (lateral_claim_.load() & MlCommand))
       ml_.stage(std::min(ml_.axes[0]->speed_limit, ml_.axes[1]->speed_limit));
     for (auto &a : axes_) {
-      if (reference || slaves)
-        a.guard_.trip();
       if (!stopping && mode > Linear && a.name == "bottom_motor")
         a.command_ = pitch_.carriage_command(mode == PitchPosition, a.position_,
                                              a.speed_limit);
       a.stage(data_, commissioning_disabled_, stopping, a.speed_limit,
               a.velocity_scale);
     }
+    auto now = Clock::now();
+    const bool prepared_late = now > deadline;
+    while (now < deadline)
+      now = Clock::now();
+
+    const int reference =
+        ecrt_master_sync_reference_clock_to(master_, clock_ns(now));
+    const int slaves = ecrt_master_sync_slave_clocks(master_);
+    // Allow 5% of a period for dispatch after the spin, including DC queueing.
+    const auto dispatch_margin = std::chrono::nanoseconds(cycle_ns_ / 20);
+    const bool late = deadline != Clock::time_point{} &&
+                      (prepared_late || Clock::now() - deadline > dispatch_margin);
+    if (late || reference || slaves) {
+      for (auto &a : axes_) {
+        a.guard_.trip(late ? 2 : 1);
+        a.stage(data_, commissioning_disabled_, true, a.speed_limit,
+                a.velocity_scale);
+      }
+    }
     const int queued = ecrt_domain_queue(domain_);
     const int elm_queued = force_plates_ ? ecrt_domain_queue(elm_.domain) : 0;
     if (elm_queued)
       elm_.clear();
+
     const int sent = ecrt_master_send(master_);
     for (auto &a : axes_) {
       if (queued || sent) {
@@ -255,7 +282,7 @@ class RiserSystem final : public hardware_interface::SystemInterface {
       }
     }
     return (!!reference) | ((!!slaves) << 1) | ((!!queued) << 2) |
-           ((!!elm_queued) << 3) | ((!!sent) << 4);
+           ((!!elm_queued) << 3) | ((!!sent) << 4) | (late ? kLateWrite : 0);
   }
 
   void start_capture() {
@@ -629,7 +656,8 @@ public:
         if (!valid_scale(a.rated_torque))
           throw std::runtime_error("Missing motor rating: " + a.name);
         if (commissioning_disabled_) {
-          a.virtual_half_travel = number(a.name + "_calibration_switch_span_m") / 2.;
+          a.virtual_half_travel =
+              number(a.name + "_calibration_switch_span_m") / 2.;
           if (!valid_scale(a.virtual_half_travel))
             throw std::invalid_argument("Invalid switch span for " + a.name);
         }
@@ -704,8 +732,9 @@ public:
     ml_.valid = 0.;
     disabled_cycles_ = 0;
     shutdown_confirmed_ = false;
+    send_deadline_ = Clock::time_point::min();
+    last_ = Clock::now();
     active_ = true;
-    last_ = std::chrono::steady_clock::now();
     return hardware_interface::CallbackReturn::SUCCESS;
   }
   hardware_interface::CallbackReturn
@@ -842,13 +871,15 @@ public:
                                        const rclcpp::Duration &) override {
     if (!active_)
       return hardware_interface::return_type::OK;
-    const auto now = std::chrono::steady_clock::now();
-    // Anchor DC application time before controller and broadcaster execution.
-    const auto app_time = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                              now.time_since_epoch())
-                              .count();
+    const auto now = Clock::now();
+    if (epoch_ == Clock::time_point{})
+      epoch_ = now;
+    // Infer the nearest scheduled tick and skip any intervening periods.
+    const auto cycle = std::chrono::nanoseconds(cycle_ns_);
+    const auto tick = epoch_ + cycle * ((now - epoch_ + cycle / 2) / cycle);
+    send_deadline_ = tick + cycle / 2;
     const int time_result =
-        ecrt_master_application_time(master_, static_cast<uint64_t>(app_time));
+        ecrt_master_application_time(master_, clock_ns(tick));
     const auto interval = now - last_;
     const double dt = std::chrono::duration<double>(interval).count();
     last_ = now;
@@ -957,7 +988,8 @@ public:
     const bool stopping = shutdown_requested_.load();
     if (profiling)
       profile_.commands();
-    const int errors = send(stopping);
+    const auto deadline = std::exchange(send_deadline_, Clock::time_point::min());
+    const int errors = send(stopping, deadline);
     if (profiling) {
       record_outputs(stopping);
       profile_.write(entry, errors);
