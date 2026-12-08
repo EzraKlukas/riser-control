@@ -5,6 +5,7 @@
 #include "footplate_pitch.hpp"
 #include "g5_axis.hpp"
 #include "lateral_pair.hpp"
+#include "plot_telemetry.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -100,6 +101,9 @@ class RiserSystem final : public hardware_interface::SystemInterface {
   unsigned disabled_cycles_ = 0;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr shutdown_service_;
   CycleProfile profile_;
+  PlotTelemetry telemetry_;
+  rclcpp::Time plot_stamp_{0, 0, RCL_SYSTEM_TIME};
+  bool plot_due_ = false;
   DcProfile dc_profile_;
   ControllerTiming controller_timing_;
   double controller_timing_available_ = 0;
@@ -219,6 +223,8 @@ class RiserSystem final : public hardware_interface::SystemInterface {
       profile_.stop();
       capture_directory_.clear();
     }
+    telemetry_.reset();
+    plot_due_ = false;
     master_ = nullptr;
     send_sequence_ = 0;
     domain_ = nullptr;
@@ -393,6 +399,32 @@ class RiserSystem final : public hardware_interface::SystemInterface {
     }
     capture_path_ = profile_.start(capture_directory_, std::move(bindings),
                                    cycle_ns_, commissioning_disabled_);
+  }
+
+  void setup_telemetry() {
+    const auto optional_integer = [this](const char *key, uint32_t fallback) {
+      return info_.hardware_parameters.count(key) ? integer(key) : fallback;
+    };
+    const auto servo_decimation = optional_integer("servo_plot_decimation", 0);
+    const auto wrench_decimation = optional_integer("wrench_plot_decimation", 0);
+    if (!servo_decimation && !wrench_decimation)
+      return;
+    const auto cpu = optional_integer("plot_cpu", CPU_SETSIZE);
+    if (cpu > CPU_SETSIZE || (wrench_decimation && wrench_capture_.empty()))
+      throw std::invalid_argument("Invalid plot CPU or missing wrench interfaces");
+    auto node = get_node();
+    if (!node)
+      throw std::runtime_error("A hardware node is required for plot telemetry");
+
+    std::vector<StateBinding> wrench;
+    if (wrench_decimation) {
+      const auto &fields = info_.gpios.front().command_interfaces;
+      for (size_t i = 0; i < fields.size() - 1; ++i)
+        wrench.emplace_back("ankle_wrench", fields[i].name, &wrench_capture_[i]);
+    }
+    telemetry_.configure(*node, servo_decimation, wrench_decimation,
+                         cpu == CPU_SETSIZE ? -1 : static_cast<int>(cpu),
+                         state_bindings<StateBinding>(), wrench);
   }
 
   void setup_capture() {
@@ -749,6 +781,7 @@ public:
           (elm_.timestamp_lo < 0 || elm_.timestamp_hi < 0))
         RCLCPP_WARN(rclcpp::get_logger("riser_system"),
                     "ELM SM3 does not provide both 0x6005 timestamp words");
+      setup_telemetry();
       setup_capture();
       if (auto node = get_node(); node && !shutdown_service_) {
         shutdown_service_ = node->create_service<std_srvs::srv::Trigger>(
@@ -954,16 +987,19 @@ public:
     last_ = now;
     const int receive_result = ecrt_master_receive(master_);
     const bool profiling = profile_.running();
-    const auto acquired = (force_plates_ || profiling)
+    plot_due_ = telemetry_.begin_cycle();
+    const auto acquired = (force_plates_ || profiling || plot_due_)
                               ? acquisition_clock_.now()
                               : rclcpp::Time(0, 0, RCL_SYSTEM_TIME);
     const auto acquired_monotonic = profiling
                                         ? CycleProfile::Clock::now()
                                         : CycleProfile::Clock::time_point{};
+    if (plot_due_)
+      plot_stamp_ = acquired;
     // The synchronous wrench controller sets this marker only after a
     // complete update. A deactivated controller leaves no fresh snapshot.
     if (!wrench_capture_.empty()) {
-      wrench_capture_active_ = profiling ? 1. : 0.;
+      wrench_capture_active_ = (profiling || telemetry_.wrench_due()) ? 1. : 0.;
       wrench_capture_.back() = 0.;
     }
     const int process_result = ecrt_domain_process(domain_);
@@ -1070,6 +1106,9 @@ public:
       record_outputs(stopping);
       profile_.write(entry, errors);
     }
+    if (std::exchange(plot_due_, false))
+      telemetry_.publish(plot_stamp_,
+                         !wrench_capture_.empty() && wrench_capture_.back() == 1.);
     if (stopping) {
       if (errors & kMotorWriteErrors) {
         disabled_cycles_ = 0;

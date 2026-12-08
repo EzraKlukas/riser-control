@@ -39,6 +39,10 @@ def setup(context):
                     "drive_backend": "real",
                     "commissioning_disabled": LaunchConfiguration("commissioning_disabled"),
                     "profile_dir": LaunchConfiguration("profile_dir"),
+                    "servo_plot_decimation": LaunchConfiguration("servo_plot_decimation"),
+                    "wrench_plot_decimation": LaunchConfiguration("wrench_plot_decimation"),
+                    "plot_cpu": LaunchConfiguration("plot_cpu"),
+                    "igh_library_dir": LaunchConfiguration("igh_library_dir"),
                     "capture_on_start": LaunchConfiguration("capture_on_start"),
                     "force_plates": LaunchConfiguration("force_plates"),
                     "enabled_axes": selection,
@@ -368,6 +372,10 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "capture_on_start", default_value="true", choices=["true", "false"]
             ),
+            DeclareLaunchArgument("servo_plot_decimation", default_value="40"),
+            DeclareLaunchArgument("wrench_plot_decimation", default_value="40"),
+            DeclareLaunchArgument("plot_cpu", default_value="auto"),
+            DeclareLaunchArgument("igh_library_dir", default_value=""),
             DeclareLaunchArgument("force_plate_rate", default_value="1000"),
             DeclareLaunchArgument(
                 "enabled_axes", default_value="",

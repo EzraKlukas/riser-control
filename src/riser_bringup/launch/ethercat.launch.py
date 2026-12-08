@@ -78,13 +78,37 @@ def setup(context):
         Path(LaunchConfiguration("controllers_file").perform(context)).read_text()
     )
     manager_params = config["controller_manager"]["ros__parameters"]
+    feedback = LaunchConfiguration("feedback").perform(context) == "true"
     if backend == "real":
+        manager_params.pop("g5_plot", None)
+        config.pop("g5_plot", None)
         for key, value in {
             "cpu_affinity": 3,
             "thread_priority": 80,
             "lock_memory": True,
         }.items():
             manager_params.setdefault(key, value)
+        for key in ("servo_plot_decimation", "wrench_plot_decimation"):
+            decimation = int(LaunchConfiguration(key).perform(context))
+            if not 0 <= decimation <= 0xffffffff:
+                raise ValueError(f"{key} must be a nonnegative integer")
+            values[key] = str(decimation)
+        if not feedback:
+            values["servo_plot_decimation"] = "0"
+        allowed_cpus = os.sched_getaffinity(0)
+        plot_cpu = LaunchConfiguration("plot_cpu").perform(context)
+        if plot_cpu == "auto":
+            manager_cpus = manager_params["cpu_affinity"]
+            if isinstance(manager_cpus, int):
+                manager_cpus = [manager_cpus]
+            spare = allowed_cpus - set(manager_cpus)
+            if spare:
+                values["plot_cpu"] = str(max(spare))
+        elif plot_cpu != "none":
+            cpu = int(plot_cpu)
+            if cpu not in allowed_cpus:
+                raise ValueError("plot_cpu must be an allowed CPU")
+            values["plot_cpu"] = str(cpu)
     template = config.pop("motor_profile")
     controller_type = manager_params.pop("motor_profile")
     manager_params["calibration_controller"] = {
@@ -261,18 +285,20 @@ def setup(context):
     wrench_enabled = LaunchConfiguration("force_plates").perform(context) == "true"
     if pendulum_mode == "ml" and not (ml_enabled and wrench_enabled):
         raise ValueError("ML pendulum requires commissioned hip and torso ML and force_plates:=true")
+    if backend == "real" and not wrench_enabled:
+        values["wrench_plot_decimation"] = "0"
     if wrench_enabled:
         if backend != "real":
             raise ValueError("ELM3604 force plates require the real backend")
         bringup_config = yaml.safe_load((config_directory / "controllers.yaml").read_text())
-        for name in ("ankle_wrench", "ankle_wrench_plot_broadcaster", "inverted_pendulum"):
+        for name in ("ankle_wrench", "inverted_pendulum"):
             manager_params[name] = bringup_config["controller_manager"]["ros__parameters"][name]
             config[name] = bringup_config[name]
         config["ankle_wrench"]["ros__parameters"].update(
             read_time_interface="RiserSystem/read_time", right_plate_enabled=False,
             fixed_flat_footplate=True,
         )
-        if values["profile_dir"]:
+        if values["profile_dir"] or values["wrench_plot_decimation"] != "0":
             prefix = "ankle_wrench_capture"
             config["ankle_wrench"]["ros__parameters"]["cycle_capture_prefix"] = prefix
             fields = (
@@ -323,6 +349,14 @@ def setup(context):
         )
         resources.append(f'<sensor name="left_force_plate">{interfaces}</sensor>')
     manager_env = {"MALLOC_ARENA_MAX": "2"} if backend == "real" else {}
+    igh_library_dir = LaunchConfiguration("igh_library_dir").perform(context)
+    if backend == "real" and igh_library_dir:
+        library_dir = Path(igh_library_dir).expanduser().resolve()
+        if not (library_dir / "libethercat.so.1").is_file():
+            raise ValueError("igh_library_dir must contain libethercat.so.1")
+        manager_env["LD_LIBRARY_PATH"] = os.pathsep.join(
+            filter(None, (str(library_dir), os.environ.get("LD_LIBRARY_PATH")))
+        )
     if values["profile_dir"]:
         values["profile_controllers"] = " ".join(
             sorted(name for name, spec in manager_params.items()
@@ -388,9 +422,9 @@ def setup(context):
         publisher,
         manager,
     ]
-    active = ["g5_plot"] if LaunchConfiguration("feedback").perform(context) == "true" else []
+    active = ["g5_plot"] if backend == "mock" and feedback else []
     if wrench_enabled:
-        active += ["ankle_wrench", "ankle_wrench_plot_broadcaster"]
+        active.append("ankle_wrench")
     if active:
         nodes.append(
             Node(
@@ -436,6 +470,10 @@ def generate_launch_description():
             description="Start capture with hardware or wait for the console's Start button.",
         ),
         DeclareLaunchArgument("enabled_axes", default_value=""),
+        DeclareLaunchArgument("servo_plot_decimation", default_value="40"),
+        DeclareLaunchArgument("wrench_plot_decimation", default_value="40"),
+        DeclareLaunchArgument("plot_cpu", default_value="auto"),
+        DeclareLaunchArgument("igh_library_dir", default_value=""),
         DeclareLaunchArgument("position", default_value=""),
         DeclareLaunchArgument("alias", default_value=""),
         DeclareLaunchArgument("sync0_shift_ns", default_value="650000"),

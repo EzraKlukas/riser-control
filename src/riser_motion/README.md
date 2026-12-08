@@ -136,9 +136,21 @@ Gazebo and EtherCAT take linear motor speed and profile acceleration limits
 from `riser_bringup/config/axes.yaml`. Angular profiles have separate limits.
 The host checks timing, feedback, limits, and the jog heartbeat.
 
-Use `/g5_plot/dynamic_joint_states` for 25 Hz joint feedback and
-`/ankle_wrench_plot_broadcaster/dynamic_joint_states` for 25 Hz wrench feedback.
-Use the console's **Start full-rate capture** for EtherCAT trials.
+On the real EtherCAT backend, the hardware publishes servo feedback on
+`/g5_plot/dynamic_joint_states` and `/g5_plot/joint_states`, and the processed
+ankle wrench on `/ankle_wrench_plot_broadcaster/dynamic_joint_states`. The
+console, PlotJuggler, and robot state publisher use the existing topic names.
+The real launch loads no plotting controllers. `ankle_wrench` still runs the
+wrench calculation used by the experiment.
+
+Set `servo_plot_decimation` and `wrench_plot_decimation` to positive numbers
+of communication cycles between snapshots. Both default to 40, which gives
+25 Hz at 1 kHz. A factor of 0 disables that stream. Publishing uses
+`RealtimePublisher` worker threads at normal scheduling priority. With
+`plot_cpu:=auto` the launch picks the highest allowed CPU outside the controller
+manager's configured affinity. Specify `plot_cpu:=<number>` to select an allowed
+CPU or `plot_cpu:=none` to use inherited affinity. A busy worker skips that
+plot snapshot. Use **Start full-rate capture** for cycle-complete EtherCAT trials.
 
 ## Record a synchronized EtherCAT trial
 
@@ -225,7 +237,9 @@ tree with `git apply /path/to/igh-1.6.13-cyclic-dc-profile.patch` and build
 with the [bench's existing native igc and kernel options](../../reports/riserms-ethercat-commissioning.md).
 The patch requires the matching Linux master module and userspace
 `libethercat.so.1`. The application picks up the extension from the library
-it loads. A staged library can be selected with `LD_LIBRARY_PATH`. Stock IgH
+it loads. Pass `igh_library_dir:=/path/to/igh/lib/.libs` on the EtherCAT
+launch to use a staged build and retain the library selection across GUI
+restarts. Stock IgH
 still records controller, PDO and host timing fields and reports the unavailable
 register capture in `ethercat/dc_profile_result` (zero means the exchange API
 succeeded). The master queues diagnostic reads only during a capture.
