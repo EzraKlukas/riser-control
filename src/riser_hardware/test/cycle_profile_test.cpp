@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
+#include <regex>
 #include <rosbag2_cpp/reader.hpp>
 #include <stdexcept>
 
@@ -17,6 +19,17 @@ int main() {
   using riser_hardware::CycleProfile;
   try {
     CycleProfile profile;
+    const auto *vancouver = std::chrono::locate_zone("America/Vancouver");
+    const auto now = std::chrono::floor<std::chrono::seconds>(
+        std::chrono::system_clock::now());
+    // Occupy the plain names so the test covers collisions across a second boundary.
+    for (int offset = 0; offset < 30; ++offset) {
+      const auto local = vancouver->to_local(now + std::chrono::seconds(offset));
+      std::filesystem::create_directory(
+          std::filesystem::path(directory) /
+          std::format("ethercat_{:%Y%m%dT%H%M%S}", local));
+    }
+    const std::regex capture_name(R"(ethercat_[0-9]{8}T[0-9]{6}_[23])");
     for (unsigned session = 0; session < 2; ++session) {
       double position = 2., command = 0., staged = 0., wrench = 0.;
       const auto path = profile.start(
@@ -26,6 +39,10 @@ int main() {
            {"drive", "staged", &staged, CapturePhase::Send},
            {"ankle_wrench", "force.z", &wrench, CapturePhase::Send}},
           1'000'000, true);
+      const auto name = std::filesystem::path(path).filename().string();
+      if (!std::regex_match(name, capture_name))
+        throw std::runtime_error("Unexpected capture directory name: " + name);
+
       const auto entry = CycleProfile::Clock::now();
       constexpr int64_t acquisition = 1'700'000'000'123'456'789;
       profile.read(entry, std::chrono::milliseconds(1), acquisition, entry);

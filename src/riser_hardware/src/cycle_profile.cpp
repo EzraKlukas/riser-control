@@ -1,13 +1,18 @@
 #include "cycle_profile.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <control_msgs/msg/dynamic_joint_state.hpp>
+#include <dirent.h>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <future>
 #include <pthread.h>
 #include <rclcpp/rclcpp.hpp>
 #include <rosbag2_cpp/writer.hpp>
+#include <sys/file.h>
+#include <system_error>
 
 namespace riser_hardware {
 namespace {
@@ -16,6 +21,36 @@ constexpr char kLog[] = "riser_cycle_profile";
 
 int64_t ns(CycleProfile::Clock::duration duration) {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count();
+}
+
+void open_capture(rosbag2_cpp::Writer &bag,
+                  rosbag2_storage::StorageOptions &options,
+                  const std::filesystem::path &directory,
+                  std::chrono::sys_seconds started) {
+  const auto local =
+      std::chrono::locate_zone("America/Vancouver")->to_local(started);
+  const auto name = std::format("ethercat_{:%Y%m%dT%H%M%S}", local);
+  std::filesystem::create_directories(directory);
+
+  // Keep name selection and rosbag2's directory creation together across writers.
+  const auto close_directory = [](DIR *handle) { closedir(handle); };
+  const std::unique_ptr<DIR, decltype(close_directory)> lock(
+      opendir(directory.c_str()), close_directory);
+  if (!lock || flock(dirfd(lock.get()), LOCK_EX) == -1)
+    throw std::filesystem::filesystem_error(
+        "Cannot lock EtherCAT capture directory", directory,
+        std::error_code(errno, std::generic_category()));
+
+  auto path = directory / name;
+  for (unsigned suffix = 2;
+       std::filesystem::exists(std::filesystem::symlink_status(path)) ||
+       std::filesystem::exists(
+           std::filesystem::symlink_status(path.string() + ".npz"));
+       ++suffix)
+    path = directory / (name + "_" + std::to_string(suffix));
+
+  options.uri = path.string();
+  bag.open(options);
 }
 } // namespace
 
@@ -31,9 +66,8 @@ std::string CycleProfile::start(const std::string &directory,
     fields.clear();
   for (size_t i = 0; i < bindings_.size(); ++i)
     phase_fields_[static_cast<size_t>(bindings_[i].phase)].push_back(i);
-  const auto epoch = std::chrono::system_clock::now().time_since_epoch();
-  uri_ = (std::filesystem::absolute(directory) /
-          ("ethercat_" + std::to_string(std::chrono::duration_cast<std::chrono::nanoseconds>(epoch).count()))).string();
+  const auto started = std::chrono::floor<std::chrono::seconds>(
+      std::chrono::system_clock::now());
   ring_ = std::make_unique<Ring>();
   head_ = tail_ = 0;
   stopping_ = failed_ = false;
@@ -43,7 +77,8 @@ std::string CycleProfile::start(const std::string &directory,
   auto ready = opened.get_future();
 
   try {
-    writer_ = std::thread([this, directory, cycle_ns, inhibited, &opened] {
+    writer_ = std::thread([this, directory = std::filesystem::absolute(directory),
+                           started, cycle_ns, inhibited, &opened] {
       bool reported_open = false;
       try {
         // Configuration may run on the FIFO control thread. Keep storage at
@@ -79,9 +114,7 @@ std::string CycleProfile::start(const std::string &directory,
           group.values.push_back(0.);
         }
 
-        std::filesystem::create_directories(directory);
         rosbag2_storage::StorageOptions options;
-        options.uri = uri_;
         options.storage_id = "mcap";
         options.custom_data = {
             {"riser_motor_units", "m"},
@@ -89,7 +122,8 @@ std::string CycleProfile::start(const std::string &directory,
             {"riser_commissioning_disabled", inhibited ? "1" : "0"},
             {"riser_stamp", "host_system_time_after_ethercat_receive"}};
         rosbag2_cpp::Writer bag;
-        bag.open(options);
+        open_capture(bag, options, directory, started);
+        uri_ = options.uri;
         RCLCPP_INFO(rclcpp::get_logger(kLog), "Cycle bag: %s",
                     options.uri.c_str());
         reported_open = true;

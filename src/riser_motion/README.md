@@ -147,7 +147,10 @@ finalize the MCAP and select it for **Verify**, **Export**, and **Transfer**.
 Verify checks source sequence and reports how many cycles have a fresh and
 valid ankle-wrench result. **Open local bag in PlotJuggler** selects the
 full-rate topic when opening a transferred EtherCAT bag. Each Start creates
-a fresh bag. The existing topic recorder is available for supplementary ROS
+a fresh bag named `ethercat_YYYYMMDDTHHMMSS` using Vancouver local time
+from the host's `America/Vancouver` timezone data. If the name is already
+in use, the recorder appends `_2`, `_3`, and so on. The existing topic
+recorder is available for supplementary ROS
 topics such as `/controller_manager/activity`, `/parameter_events`, and `/rosout`.
 
 The CLI equivalents are:
