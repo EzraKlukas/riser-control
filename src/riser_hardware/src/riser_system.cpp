@@ -676,6 +676,10 @@ public:
       const auto shift = info_.hardware_parameters.count("sync0_shift_ns")
                              ? integer("sync0_shift_ns")
                              : 0;
+      const auto elm_shift =
+          info_.hardware_parameters.count("elm_sync0_shift_ns")
+              ? integer("elm_sync0_shift_ns")
+              : 0;
       const auto disabled =
           info_.hardware_parameters.count("commissioning_disabled")
               ? integer("commissioning_disabled")
@@ -685,6 +689,7 @@ public:
       if (!valid_scale(position_scale_) || !valid_scale(velocity_scale_) ||
           !valid_scale(speed_limit_) || product != kRotaryG5Product ||
           cycle_ns_ < 250000 || cycle_ns_ > 4000000 || shift >= cycle_ns_ ||
+          elm_shift >= cycle_ns_ ||
           disabled > 1 ||
           !safe_velocity(speed_limit_, speed_limit_, velocity_scale_))
         throw std::invalid_argument("identity, scaling, timing or limits");
@@ -765,13 +770,14 @@ public:
         a.configure_pdos(domain_, cycle_ns_, shift);
       }
       if (force_plates_ &&
-          (cycle_ns_ != 1000000 ||
+          (cycle_ns_ != Elm3604::cycle_ns ||
            !ecrt_master_slave_config(master_, 0, coupler_position_,
                                      Elm3604::vendor, Elm3604::coupler) ||
            !elm_.configure(
                master_, terminal_position_,
                info_.hardware_parameters.at("elm_left_matrix"),
-               info_.hardware_parameters.at("elm_gain_excitation"), capture)))
+               info_.hardware_parameters.at("elm_gain_excitation"), elm_shift,
+               capture)))
         throw std::runtime_error("Cannot configure the ELM3604 input domain");
       if (ecrt_master_activate(master_) || !(data_ = ecrt_domain_data(domain_)))
         throw std::runtime_error("master activation failed");

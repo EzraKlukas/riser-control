@@ -39,6 +39,7 @@ def setup(context):
         "position",
         "product_code",
         "sync0_shift_ns",
+        "elm_sync0_shift_ns",
         "commissioning_disabled",
         "profile_dir",
         "capture_on_start",
@@ -477,6 +478,7 @@ def generate_launch_description():
         DeclareLaunchArgument("position", default_value=""),
         DeclareLaunchArgument("alias", default_value=""),
         DeclareLaunchArgument("sync0_shift_ns", default_value="650000"),
+        DeclareLaunchArgument("elm_sync0_shift_ns", default_value="0"),
     ]
     args += [
         DeclareLaunchArgument(

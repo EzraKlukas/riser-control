@@ -43,6 +43,8 @@ def setup(context):
                     "wrench_plot_decimation": LaunchConfiguration("wrench_plot_decimation"),
                     "plot_cpu": LaunchConfiguration("plot_cpu"),
                     "igh_library_dir": LaunchConfiguration("igh_library_dir"),
+                    "sync0_shift_ns": LaunchConfiguration("sync0_shift_ns"),
+                    "elm_sync0_shift_ns": LaunchConfiguration("elm_sync0_shift_ns"),
                     "capture_on_start": LaunchConfiguration("capture_on_start"),
                     "force_plates": LaunchConfiguration("force_plates"),
                     "enabled_axes": selection,
@@ -376,6 +378,8 @@ def generate_launch_description():
             DeclareLaunchArgument("wrench_plot_decimation", default_value="40"),
             DeclareLaunchArgument("plot_cpu", default_value="auto"),
             DeclareLaunchArgument("igh_library_dir", default_value=""),
+            DeclareLaunchArgument("sync0_shift_ns", default_value="650000"),
+            DeclareLaunchArgument("elm_sync0_shift_ns", default_value="0"),
             DeclareLaunchArgument("force_plate_rate", default_value="1000"),
             DeclareLaunchArgument(
                 "enabled_axes", default_value="",

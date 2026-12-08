@@ -266,6 +266,29 @@ serialization at 100 Mbit/s when carried in the same frame. Use the reported
 frame numbers to detect spillover. See the [ESC register description](https://download.beckhoff.com/download/document/io/ethercat-development-products/ethercat_esc_datasheet_sec2_registers_v3.3.pdf)
 and [ELM360x technical data](https://infosys.beckhoff.com/content/1033/elm3xxx/3275194379.html).
 
+### Phase consistency at 1 kHz
+
+The hardware uses a 1 ms ELM SYNC0 period and a zero SYNC1 interval with
+AssignActivate `0x0700`. With zero interval, SYNC1 follows SYNC0 and IgH
+aligns the first pulse to the same 1 ms grid as the sends. With the previous
+20 µs interval, IgH aligned the first pulse using the sum of the two
+intervals, 1.020 ms. The resulting sample phase could change on restart
+even while the terminal continued to produce exactly one sample per
+millisecond. [Beckhoff ESC timing description](https://download.beckhoff.com/download/document/io/ethercat-development-products/ethercat_esc_datasheet_sec1_technology_v2.5.pdf#page=100).
+
+For an inhibited baseline on the commissioned three-drive and ELM chain, use
+`sync0_shift_ns:=600000 elm_sync0_shift_ns:=400000`. These are the shift
+parameters for the G5s and the ELM, respectively. At those settings the
+drive frame-start-to-SYNC0 interval was 92–103 µs and the ELM sample age
+at frame arrival was 247–258 µs across two inhibited launches. A trial at
+an ELM shift of 475 µs gave about
+1.175 ms of age because the frame picked up the previous cycle's sample.
+The terminal still reported a complete WKC and valid data. Check the sample
+age band as well as timestamp increments and WKC in each launch before
+using a run to evaluate deadlines. The G5 interval starts at frame arrival.
+It includes the frame tail and the drive's internal time to accept the PDO,
+so it does not measure the command-latching margin directly.
+
 Open [bag_timing.ipynb](../../reports/bag_timing.ipynb) to check sequence
 continuity and timing. Use the [EtherCAT timing review](../../reports/ethercat-timing-review.html)
 for the recording path and timing bounds.

@@ -15,6 +15,7 @@ namespace riser_hardware {
 struct Elm3604 {
   static constexpr uint32_t vendor = 2, coupler = 0x044c2c52;
   static constexpr uint32_t product = 0x50219349, revision = 0x00130002;
+  static constexpr uint32_t cycle_ns = 1'000'000;
   static constexpr std::array<const char *, 6> fields{
       "force.x", "force.y", "force.z", "torque.x", "torque.y", "torque.z"};
   static constexpr std::array<unsigned, 3> channel_field{3, 2, 1};
@@ -35,7 +36,8 @@ struct Elm3604 {
 
   bool configure(ec_master_t *master, unsigned position,
                  const std::string &coefficients,
-                 const std::string &amplifier, bool capture) {
+                 const std::string &amplifier, uint32_t sync0_shift_ns,
+                 bool capture) {
     std::istringstream input(coefficients);
     for (auto &row : matrix)
       for (double &value : row)
@@ -52,8 +54,10 @@ struct Elm3604 {
 
     domain = ecrt_master_create_domain(master);
     slave = ecrt_master_slave_config(master, 0, position, vendor, product);
+    // Single-sample PDOs run on the bus period. A zero SYNC1 interval
+    // makes both events coincident and keeps IgH's startup grid at 1 ms.
     if (!domain || !slave ||
-        ecrt_slave_config_dc(slave, 0x0700, 1000000, 0, 20000, 0))
+        ecrt_slave_config_dc(slave, 0x0700, cycle_ns, sync0_shift_ns, 0, 0))
       return false;
 
     // Keep the fixed SM3 maps. Read bipolar amplifier outputs with IEPE bias
