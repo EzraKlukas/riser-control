@@ -36,8 +36,9 @@ class CycleProfile {
 public:
   using Clock = std::chrono::steady_clock;
 
-  std::string start(const std::string &directory, std::vector<StateBinding> bindings,
-             uint32_t cycle_ns, bool inhibited);
+  std::string start(const std::string &directory,
+                    std::vector<StateBinding> bindings, uint32_t cycle_ns,
+                    bool inhibited);
   std::string stop();
   ~CycleProfile() { stop(); }
 

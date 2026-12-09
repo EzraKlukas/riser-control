@@ -95,6 +95,8 @@ int main(int argc, char **argv) {
       "/balance_mode_test/activate_pendulum");
   auto recenter = client_node->create_client<std_srvs::srv::Trigger>(
       "/balance_mode_test/return_to_home");
+  auto start_cosine = client_node->create_client<std_srvs::srv::Trigger>(
+      "/balance_mode_test/activate_cosine_stability");
   rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(client_node);
   executor.add_node(node->get_node_base_interface());
@@ -110,9 +112,45 @@ int main(int argc, char **argv) {
     return controller.update(rclcpp::Time(1001000000),
                              rclcpp::Duration::from_seconds(.001));
   };
-  if (controller.on_activate(lifecycle) != Callback::SUCCESS ||
-      tick() != Result::OK || rate != 0. || !trigger(start) ||
-      tick() != Result::OK || !std::isfinite(rate) || rate >= 0.)
+  if (trigger(start_cosine) ||
+      controller.on_activate(lifecycle) != Callback::SUCCESS ||
+      tick() != Result::OK || rate != 0.)
+    return 19;
+  values[5] = 0.;
+  if (!trigger(start_cosine) || trigger(start_cosine) ||
+      tick() != Result::OK || rate != 0. ||
+      node->set_parameter(rclcpp::Parameter("cosine_stability_center_rad", NAN))
+          .successful ||
+      node->set_parameter(rclcpp::Parameter("cosine_stability_half_width_rad", 0.))
+          .successful ||
+      !node->set_parameters_atomically({
+          rclcpp::Parameter("cosine_stability_center_rad", .002),
+          rclcpp::Parameter("cosine_stability_half_width_rad", .01),
+          rclcpp::Parameter("cosine_stability_strength_rad", .003)}).successful ||
+      tick() != Result::OK || rate >= 0.)
+    return 19;
+  const double cosine_rate = rate;
+  if (!trigger(start) || tick() != Result::OK || rate != cosine_rate ||
+      !trigger(recenter) || trigger(start_cosine) || tick() != Result::OK ||
+      rate != 0.)
+    return 19;
+  values[5] = 2.;
+  const double initial_acceleration =
+      node->get_parameter("max_acceleration_rad_s2").as_double();
+  const auto set_acceleration = [&](double limit) {
+    return node->set_parameter(rclcpp::Parameter("max_acceleration_rad_s2", limit))
+        .successful;
+  };
+  if (set_acceleration(-1.) || set_acceleration(NAN) ||
+      !set_acceleration(.01) || !trigger(start) || tick() != Result::OK ||
+      std::abs(rate + .00001) > 1e-12)
+    return 20;
+  values[5] = -2.;
+  if (tick() != Result::OK || std::abs(rate) > 1e-12 ||
+      !set_acceleration(initial_acceleration))
+    return 20;
+  values[5] = 2.;
+  if (tick() != Result::OK || rate >= -.00001)
     return 4;
   if (!set_mass(75.) || set_mass(0.) ||
       controller.get_node()->set_parameter(rclcpp::Parameter("mode", "ml")).successful)
@@ -136,6 +174,18 @@ int main(int argc, char **argv) {
                                        rclcpp::Parameter("viscosity", 2.)}).successful ||
       tick() != Result::OK || std::abs(rate - expected_rate) > 1e-12)
     return 8;
+
+  const double signed_torque =
+      .971 * 75. * (-9.81) * (.56 * 1.8) * values[0] + 2. * values[1];
+  const double signed_rate = rate + signed_torque * .001 / inertia;
+  if (!node->set_parameters_atomically({rclcpp::Parameter("gravity", -9.81),
+                                       rclcpp::Parameter("viscosity", -2.)}).successful ||
+      tick() != Result::OK || std::abs(rate - signed_rate) > 1e-12 ||
+      node->set_parameter(rclcpp::Parameter("gravity", NAN)).successful ||
+      node->set_parameter(rclcpp::Parameter("viscosity", NAN)).successful ||
+      !node->set_parameters_atomically({rclcpp::Parameter("gravity", 0.),
+                                       rclcpp::Parameter("viscosity", 2.)}).successful)
+    return 21;
 
   if (!node->set_parameter(rclcpp::Parameter("max_rate_rad_s", 1e-6)).successful ||
       tick() != Result::OK || std::abs(rate) != 1e-6)

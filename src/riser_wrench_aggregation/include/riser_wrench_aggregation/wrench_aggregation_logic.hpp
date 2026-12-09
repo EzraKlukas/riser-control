@@ -139,7 +139,8 @@ public:
     return nullptr;
   }
 
-  static const char *prepare(const Parameters &parameters, Configuration &next) {
+  static const char *prepare(const Parameters &parameters,
+                             Configuration &next) {
     if (!finite_vector(parameters.left.ankle_to_origin, 3) ||
         !finite_vector(parameters.right.ankle_to_origin, 3))
       return "Each ankle-to-plate offset requires three finite values";
@@ -168,8 +169,8 @@ public:
     PerturbationConfiguration next_perturbation;
     if (const auto *error = prepare(parameters, next))
       return error;
-    if (const auto *error =
-            TorquePerturbation::prepare(std::move(perturbation), next_perturbation))
+    if (const auto *error = TorquePerturbation::prepare(std::move(perturbation),
+                                                        next_perturbation))
       return error;
     return configure(next, next_perturbation);
   }
@@ -191,10 +192,12 @@ public:
   bool apply_configuration(const Configuration &next, bool right_enabled) {
     const auto &current = configuration_;
     const auto plate_changed = [&](bool right) {
-      return next.matrices.for_plate(right) != current.matrices.for_plate(right) ||
+      return next.matrices.for_plate(right) !=
+                 current.matrices.for_plate(right) ||
              next.gain_for_plate(right) != current.gain_for_plate(right) ||
-             (right ? next.right.ankle_to_origin != current.right.ankle_to_origin
-                    : next.left.ankle_to_origin != current.left.ankle_to_origin);
+             (right
+                  ? next.right.ankle_to_origin != current.right.ankle_to_origin
+                  : next.left.ankle_to_origin != current.left.ankle_to_origin);
     };
     const bool changed =
         next.custom_transformation != current.custom_transformation ||
@@ -212,7 +215,9 @@ public:
     perturbation_.apply(next);
   }
   bool csv_configured() const { return perturbation_.csv_configured(); }
-  bool multisine_configured() const { return perturbation_.multisine_configured(); }
+  bool multisine_configured() const {
+    return perturbation_.multisine_configured();
+  }
 
   const char *validate_inputs(const Inputs &inputs, double time_s) const {
     if (!configured_)

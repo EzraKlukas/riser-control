@@ -17,8 +17,8 @@ inline constexpr std::array<const char *, 8> WrenchInterfaceNames{
     "torque.y", "torque.z", "sample_time", "valid"};
 
 inline constexpr std::array<const char *, 7> PlateInterfaceNames{
-    "force.x", "force.y", "force.z", "torque.x", "torque.y", "torque.z",
-    "valid"};
+    "force.x",  "force.y",  "force.z", "torque.x",
+    "torque.y", "torque.z", "valid"};
 
 class WrenchAggregationController
     : public controller_interface::ChainableControllerInterface {
@@ -57,11 +57,14 @@ private:
     logic::PerturbationConfiguration perturbation;
     std::shared_ptr<const LoadedCsv> loaded_csv;
   };
-  const char *prepare_configuration(
-      LiveConfiguration &, const std::vector<rclcpp::Parameter> &changes = {});
+  const char *
+  prepare_configuration(LiveConfiguration &,
+                        const std::vector<rclcpp::Parameter> &changes = {});
 
   struct PlateInterfaces {
-    std::array<hardware_interface::LoanedStateInterface *, PlateInterfaceNames.size()> handles{};
+    std::array<hardware_interface::LoanedStateInterface *,
+               PlateInterfaceNames.size()>
+        handles{};
   };
   static bool read_sample(const PlateInterfaces &, logic::PlateSample &);
   bool read_inputs(logic::Inputs &) const;

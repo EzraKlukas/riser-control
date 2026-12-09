@@ -35,7 +35,8 @@ constexpr char kFootplate[] = "foot_plate_pitch";
 constexpr char kMl[] = "ml_angle";
 constexpr unsigned MlCommand = 4;
 constexpr unsigned kDisabledConfirmationCycles = 5;
-constexpr int kMotorWriteErrors = 0b10111; // Exclude the ELM queue and timing bits.
+constexpr int kMotorWriteErrors =
+    0b10111; // Exclude the ELM queue and timing bits.
 constexpr int kLateWrite = 1 << 5;
 
 unsigned lateral_commands(const std::vector<std::string> &keys) {
@@ -279,8 +280,9 @@ class RiserSystem final : public hardware_interface::SystemInterface {
     const int slaves = ecrt_master_sync_slave_clocks(master_);
     // Allow 5% of a period for dispatch after the spin, including DC queueing.
     const auto dispatch_margin = std::chrono::nanoseconds(cycle_ns_ / 20);
-    const bool late = deadline != Clock::time_point{} &&
-                      (prepared_late || Clock::now() - deadline > dispatch_margin);
+    const bool late =
+        deadline != Clock::time_point{} &&
+        (prepared_late || Clock::now() - deadline > dispatch_margin);
     if (late || reference || slaves) {
       for (auto &a : axes_) {
         a.guard_.trip(late ? 2 : 1);
@@ -321,7 +323,8 @@ class RiserSystem final : public hardware_interface::SystemInterface {
     const auto command = CapturePhase::Command;
     const auto sent = CapturePhase::Send;
     dc_profile_.bind(bindings);
-    bindings.emplace_back("ethercat", "receive_send_sequence", &receive_sequence_);
+    bindings.emplace_back("ethercat", "receive_send_sequence",
+                          &receive_sequence_);
     bindings.emplace_back("ethercat", "staged_send_sequence", &staged_sequence_,
                           sent);
     bindings.emplace_back("ethercat", "application_time_from_read_ns",
@@ -406,21 +409,25 @@ class RiserSystem final : public hardware_interface::SystemInterface {
       return info_.hardware_parameters.count(key) ? integer(key) : fallback;
     };
     const auto servo_decimation = optional_integer("servo_plot_decimation", 0);
-    const auto wrench_decimation = optional_integer("wrench_plot_decimation", 0);
+    const auto wrench_decimation =
+        optional_integer("wrench_plot_decimation", 0);
     if (!servo_decimation && !wrench_decimation)
       return;
     const auto cpu = optional_integer("plot_cpu", CPU_SETSIZE);
     if (cpu > CPU_SETSIZE || (wrench_decimation && wrench_capture_.empty()))
-      throw std::invalid_argument("Invalid plot CPU or missing wrench interfaces");
+      throw std::invalid_argument(
+          "Invalid plot CPU or missing wrench interfaces");
     auto node = get_node();
     if (!node)
-      throw std::runtime_error("A hardware node is required for plot telemetry");
+      throw std::runtime_error(
+          "A hardware node is required for plot telemetry");
 
     std::vector<StateBinding> wrench;
     if (wrench_decimation) {
       const auto &fields = info_.gpios.front().command_interfaces;
       for (size_t i = 0; i < fields.size() - 1; ++i)
-        wrench.emplace_back("ankle_wrench", fields[i].name, &wrench_capture_[i]);
+        wrench.emplace_back("ankle_wrench", fields[i].name,
+                            &wrench_capture_[i]);
     }
     telemetry_.configure(*node, servo_decimation, wrench_decimation,
                          cpu == CPU_SETSIZE ? -1 : static_cast<int>(cpu),
@@ -689,8 +696,7 @@ public:
       if (!valid_scale(position_scale_) || !valid_scale(velocity_scale_) ||
           !valid_scale(speed_limit_) || product != kRotaryG5Product ||
           cycle_ns_ < 250000 || cycle_ns_ > 4000000 || shift >= cycle_ns_ ||
-          elm_shift >= cycle_ns_ ||
-          disabled > 1 ||
+          elm_shift >= cycle_ns_ || disabled > 1 ||
           !safe_velocity(speed_limit_, speed_limit_, velocity_scale_))
         throw std::invalid_argument("identity, scaling, timing or limits");
       commissioning_disabled_ = disabled != 0;
@@ -728,7 +734,8 @@ public:
           RCLCPP_WARN(rclcpp::get_logger("riser_system"),
                       "Controller update timing hook unavailable");
         controller_timing_.entries.clear();
-        const auto names = info_.hardware_parameters.find("profile_controllers");
+        const auto names =
+            info_.hardware_parameters.find("profile_controllers");
         if (names != info_.hardware_parameters.end()) {
           std::istringstream input(names->second);
           for (std::string name; input >> name;)
@@ -773,11 +780,10 @@ public:
           (cycle_ns_ != Elm3604::cycle_ns ||
            !ecrt_master_slave_config(master_, 0, coupler_position_,
                                      Elm3604::vendor, Elm3604::coupler) ||
-           !elm_.configure(
-               master_, terminal_position_,
-               info_.hardware_parameters.at("elm_left_matrix"),
-               info_.hardware_parameters.at("elm_gain_excitation"), elm_shift,
-               capture)))
+           !elm_.configure(master_, terminal_position_,
+                           info_.hardware_parameters.at("elm_left_matrix"),
+                           info_.hardware_parameters.at("elm_gain_excitation"),
+                           elm_shift, capture)))
         throw std::runtime_error("Cannot configure the ELM3604 input domain");
       if (ecrt_master_activate(master_) || !(data_ = ecrt_domain_data(domain_)))
         throw std::runtime_error("master activation failed");
@@ -1106,15 +1112,16 @@ public:
     const bool stopping = shutdown_requested_.load();
     if (profiling)
       profile_.commands();
-    const auto deadline = std::exchange(send_deadline_, Clock::time_point::min());
+    const auto deadline =
+        std::exchange(send_deadline_, Clock::time_point::min());
     const int errors = send(stopping, deadline, profiling);
     if (profiling) {
       record_outputs(stopping);
       profile_.write(entry, errors);
     }
     if (std::exchange(plot_due_, false))
-      telemetry_.publish(plot_stamp_,
-                         !wrench_capture_.empty() && wrench_capture_.back() == 1.);
+      telemetry_.publish(plot_stamp_, !wrench_capture_.empty() &&
+                                          wrench_capture_.back() == 1.);
     if (stopping) {
       if (errors & kMotorWriteErrors) {
         disabled_cycles_ = 0;

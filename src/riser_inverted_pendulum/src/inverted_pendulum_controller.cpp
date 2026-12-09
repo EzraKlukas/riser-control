@@ -23,7 +23,11 @@ const std::vector<std::string> ModelParameters{"lower_pendulum_angle_rad",
                                                "hard_upper_angle_rad",
                                                "time_torque_damping_s",
                                                "torque_delay_ms",
-                                               "home_position_rad"};
+                                               "home_position_rad",
+                                               "cosine_stability_center_rad",
+                                               "cosine_stability_half_width_rad",
+                                               "cosine_stability_strength_rad",
+                                               "max_acceleration_rad_s2"};
 
 logic::Parameters
 model_parameters(const std::vector<rclcpp::Parameter> &current,
@@ -50,6 +54,10 @@ model_parameters(const std::vector<rclcpp::Parameter> &current,
   parameters.time_torque_damping_s = values[10].as_double();
   parameters.torque_delay_ms = values[11].as_int();
   parameters.home_position_rad = values[12].as_double();
+  parameters.cosine_stability_center_rad = values[13].as_double();
+  parameters.cosine_stability_half_width_rad = values[14].as_double();
+  parameters.cosine_stability_strength_rad = values[15].as_double();
+  parameters.max_acceleration_rad_s2 = values[16].as_double();
   return parameters;
 }
 
@@ -118,6 +126,12 @@ Callback InvertedPendulumController::on_init() {
     auto_declare("time_torque_damping_s", defaults.time_torque_damping_s);
     auto_declare("torque_delay_ms", defaults.torque_delay_ms);
     auto_declare("home_position_rad", defaults.home_position_rad);
+    auto_declare("cosine_stability_center_rad",
+                 defaults.cosine_stability_center_rad);
+    auto_declare("cosine_stability_half_width_rad",
+                 defaults.cosine_stability_half_width_rad);
+    auto_declare("cosine_stability_strength_rad",
+                 defaults.cosine_stability_strength_rad);
     auto_declare("lower_pendulum_angle_rad", defaults.lower_pendulum_angle_rad);
     auto_declare("upper_pendulum_angle_rad", defaults.upper_pendulum_angle_rad);
     auto_declare("viscosity", defaults.viscosity);
@@ -125,6 +139,7 @@ Callback InvertedPendulumController::on_init() {
     auto_declare("mass", defaults.mass);
     auto_declare("height", defaults.height);
     auto_declare("max_rate_rad_s", defaults.max_rate_rad_s);
+    auto_declare("max_acceleration_rad_s2", defaults.max_acceleration_rad_s2);
     auto_declare("is_male", defaults.is_male);
     auto_declare("hard_lower_angle_rad", defaults.hard_lower_angle_rad);
     auto_declare("hard_upper_angle_rad", defaults.hard_upper_angle_rad);
@@ -186,6 +201,13 @@ Callback InvertedPendulumController::on_init() {
                std_srvs::srv::Trigger::Response::SharedPtr response) {
           response->success = logic_.set_state(logic::PENDULUM_ACTIVE);
         });
+    activate_cosine_stability_ =
+        get_node()->create_service<std_srvs::srv::Trigger>(
+            "~/activate_cosine_stability",
+            [this](std_srvs::srv::Trigger::Request::SharedPtr,
+                   std_srvs::srv::Trigger::Response::SharedPtr response) {
+              response->success = logic_.set_state(logic::COSINE_STABILITY);
+            });
   } catch (const std::exception &error) {
     RCLCPP_ERROR(get_node()->get_logger(), "%s", error.what());
     return CallbackReturn::ERROR;

@@ -166,10 +166,57 @@ int main() {
         std::abs(result.velocity_command - rate_before - gain * .001) > 1e-12)
       return 6;
     rate_before = result.velocity_command;
+    if ((gain == 0. && !ramped.set_state(logic::COSINE_STABILITY)) ||
+        (gain == .5 && !ramped.set_state(logic::PENDULUM_ACTIVE)))
+      return 6;
   }
   if (!ramped.set_state(logic::RETURN_TO_HOME) ||
       ramped.update(inputs, 5., .001).velocity_command != 0. ||
       !ramped.set_state(logic::PENDULUM_ACTIVE) ||
       ramped.update(inputs, 5., .001).velocity_command != 0.)
     return 6;
+
+  logic::Parameters cosine_parameters;
+  cosine_parameters.cosine_stability_center_rad = .005;
+  cosine_parameters.cosine_stability_half_width_rad = 0.;
+  cosine_parameters.cosine_stability_strength_rad = .003;
+  if (!logic::InvertedPendulumLogic::prepare(cosine_parameters, settings))
+    return 7;
+  cosine_parameters.cosine_stability_half_width_rad = .01;
+  if (logic::InvertedPendulumLogic::prepare(cosine_parameters, settings))
+    return 7;
+  logic::InvertedPendulumLogic cosine;
+  cosine.apply(settings, test_rate_limit);
+  if (cosine.set_state(logic::COSINE_STABILITY))
+    return 7;
+
+  inputs = {};
+  inputs.ankle_wrench = {0., 0., 6., true};
+  const double gravity_step =
+      .971 * settings.mass * settings.gravity * settings.com_height * .001 /
+      settings.inertia;
+  for (const double angle : {0., .005, .010, .015, .018}) {
+    if (cosine.activate() || !cosine.set_state(logic::COSINE_STABILITY))
+      return 8;
+    inputs.angle.position = angle;
+    // Half the peak at the midpoint, twice the strength at the center.
+    const double offset = angle == .005 ? .006 : (angle < .015 ? .003 : 0.);
+    const auto result = cosine.update(inputs, 6., .001);
+    const double expected = gravity_step * (angle - offset);
+    if (result.error || std::abs(result.velocity_command - expected) > 1e-12)
+      return 8;
+  }
+
+  inputs.angle = {};
+  if (cosine.activate() || !cosine.set_state(logic::RETURN_TO_HOME) ||
+      cosine.set_state(logic::COSINE_STABILITY) ||
+      cosine.update(inputs, 6., .001).velocity_command != 0. ||
+      !cosine.set_state(logic::COSINE_STABILITY))
+    return 9;
+  inputs.angle.position = .03;
+  inputs.separation_limit = true;
+  if (cosine.update(inputs, 6., .001).velocity_command >= 0. ||
+      cosine.requested_state() != logic::RETURN_TO_NEUTRAL ||
+      cosine.set_state(logic::COSINE_STABILITY))
+    return 9;
 }

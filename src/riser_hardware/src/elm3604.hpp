@@ -35,9 +35,8 @@ struct Elm3604 {
   std::array<double, 3> headers{}, counter_delta{};
 
   bool configure(ec_master_t *master, unsigned position,
-                 const std::string &coefficients,
-                 const std::string &amplifier, uint32_t sync0_shift_ns,
-                 bool capture) {
+                 const std::string &coefficients, const std::string &amplifier,
+                 uint32_t sync0_shift_ns, bool capture) {
     std::istringstream input(coefficients);
     for (auto &row : matrix)
       for (double &value : row)

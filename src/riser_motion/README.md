@@ -99,7 +99,7 @@ modes. To change `mode` in the GUI, deactivate, **Unconfigure**, set the
 parameter, **Configure**, then activate. The selected mode needs a command
 interface already exported by the hardware and valid calibration. Hard angle
 bounds are set in the startup file; the model parameters can be edited live
-within those bounds.
+within those bounds. Both `gravity` and `viscosity` accept finite signed values.
 
 Use **Home position (rad)** to set `home_position_rad` within the pendulum
 angle limits. The default is zero. Changing it while holding or balancing
@@ -111,7 +111,25 @@ In **System**, click **Torque delay (ms)**, enter a whole number from 0 to
 starts recording torque on lifecycle activation and holds zero velocity if
 the requested history is still unavailable. Zero uses the newest sample.
 `time_torque_damping_s` sets the torque ramp duration at the start of
-balancing. A duration of zero applies torque immediately.
+balancing. A duration of zero applies torque immediately. The live
+`max_acceleration_rad_s2` parameter caps the model's angular acceleration
+in either direction in both balance states. Setting it to zero freezes the
+model’s integrated angular rate.
+
+Use **Start cosine stability** to enter cosine stability and **Start
+balancing** to switch to ordinary balance. Both actions require an active
+controller and are available once any return finishes.
+The cosine action calls the `/inverted_pendulum/activate_cosine_stability`
+Trigger service. ML separation recovery applies in both balance states.
+
+Set the cosine parameters live on `/inverted_pendulum`:
+
+- `cosine_stability_center_rad` is the angle where the correction peaks.
+- `cosine_stability_half_width_rad` is the distance from center to either
+  edge of the cosine window. The default is 0.01 rad.
+- `cosine_stability_strength_rad` is signed. At the center, the model subtracts
+  twice this value from the angle in its gravity term. Zero gives ordinary
+  pendulum dynamics.
 
 ML uses calibrated hip and torso displacements. Positive ML points toward the
 left force plate. A separation limit during balancing triggers a return to

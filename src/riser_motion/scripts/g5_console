@@ -208,6 +208,9 @@ class Console(W.QWidget):
                 "Select pendulum": self.select_pendulum,
                 "Torque delay (whole ms)": lambda: self.select_pendulum("torque_delay_ms"),
                 "Start balancing": lambda: self.pendulum_service("activate_pendulum"),
+                "Start cosine stability": lambda: self.pendulum_service(
+                    "activate_cosine_stability"
+                ),
                 "Return home": lambda: self.pendulum_service("return_to_home"),
                 "Home position (rad)": lambda: self.select_pendulum("home_position_rad"),
             },
@@ -909,11 +912,11 @@ class Console(W.QWidget):
     def parameter(self, k):
         if k == "set":
             self.require_backend()
-        node = self.param_node.text()
-        parameter = self.param.text()
+        node = self.param_node.text().strip()
+        parameter = self.param.text().strip()
         if (
             k == "set"
-            and self.param_key == (node.strip(), parameter.strip())
+            and self.param_key == (node, parameter)
             and self.param_descriptor
             and self.param_descriptor.read_only
         ):
@@ -921,7 +924,7 @@ class Console(W.QWidget):
         self.run(
             ["ros2", "param", k, node]
             + ([] if k == "list" else [parameter])
-            + ([self.value.text()] if k == "set" else [])
+            + (["--", self.value.text()] if k == "set" else [])
         )
 
     def inactivate_mock(self):

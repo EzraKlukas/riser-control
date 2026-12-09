@@ -97,5 +97,6 @@ private:
 
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr return_to_home_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr activate_pendulum_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr activate_cosine_stability_;
 };
 } // namespace riser_inverted_pendulum_controller
