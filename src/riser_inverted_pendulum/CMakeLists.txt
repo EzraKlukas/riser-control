@@ -19,6 +19,7 @@ ament_target_dependencies(inverted_pendulum_controller
 pluginlib_export_plugin_description_file(controller_interface plugins.xml)
 install(TARGETS inverted_pendulum_controller LIBRARY DESTINATION lib)
 install(DIRECTORY include/ DESTINATION include)
+install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 
 include(CTest)
 if(BUILD_TESTING)

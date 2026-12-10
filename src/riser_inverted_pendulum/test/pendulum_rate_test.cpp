@@ -219,4 +219,35 @@ int main() {
       cosine.requested_state() != logic::RETURN_TO_NEUTRAL ||
       cosine.set_state(logic::COSINE_STABILITY))
     return 9;
+
+  logic::InvertedPendulumLogic buttons;
+  settings.gravity = 0.;
+  settings.lower_pendulum_angle_rad = -.12;
+  settings.upper_pendulum_angle_rad = .12;
+  buttons.apply(settings, 1.);
+  if (buttons.activate() || buttons.set_state(logic::BUTTONS))
+    return 22;
+  buttons.deactivate();
+  buttons.configure_buttons({std::vector<double>(12, 3.),
+                             std::vector<double>(12, -2.)}, {2.5, 2.5}, 2);
+  buttons.apply(settings, 1.);
+  if (buttons.activate() || !buttons.set_state(logic::BUTTONS))
+    return 22;
+  inputs = {};
+  inputs.ankle_torque_projection = -1.;
+  double previous = 0.;
+  const double step = .001 / settings.inertia;
+  // Button signals, measured angle, and expected combined torque after gain.
+  for (const auto row : {std::array<double, 4>{5, 0, .07, 0}, {0, 0, .07, 0},
+                         {0, 0, .07, 0}, {5, 0, 0, 0}, {5, 0, .035, 1.5},
+                         {0, 5, -.035, .5}, {0, 5, .07, 1}, {0, 0, .09, 1},
+                         {5, 0, .035, 2}, {5, 0, .09, 4}}) {
+    inputs.ankle_wrench = {row[0], row[1], 7., true};
+    inputs.angle.position = row[2];
+    const auto result = buttons.update(inputs, 7., .001);
+    if (result.error ||
+        std::abs(result.velocity_command - previous - row[3] * step) > 1e-12)
+      return 22;
+    previous = result.velocity_command;
+  }
 }

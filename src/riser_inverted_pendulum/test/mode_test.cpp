@@ -47,18 +47,18 @@ int main(int argc, char **argv) {
   const auto needed = controller.state_interface_configuration().names;
   const std::vector<std::string> commands_needed{"foot_plate_pitch/velocity"};
   if (controller.command_interface_configuration().names != commands_needed ||
-      needed.size() != 9)
+      needed.size() != 10)
     return 3;
   double rate = NAN;
   double separation_limit = 0.;
   // A positive physical ankle torque projects to negative toes-up torque.
   // At zero mechanism angle it produces a negative mechanism rate.
-  std::array<double, 9> values{0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 1.0, 0.0};
-  const std::array<std::string, 9> names{
+  std::array<double, 10> values{0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 1.0, 0.0, 0.0};
+  const std::array<std::string, 10> names{
       "foot_plate_pitch/position", "foot_plate_pitch/velocity",
       "foot_plate_pitch/valid", "foot_plate_pitch/reverse_limit", "foot_plate_pitch/forward_limit",
       "ankle_wrench/torque.x",    "ankle_wrench/sample_time",
-      "ankle_wrench/valid",       "ankle_wrench/subject_mass_kg"};
+      "ankle_wrench/valid",       "ankle_wrench/subject_mass_kg", "ankle_wrench/force.z"};
   const auto assign = [&](const std::string &joint) {
     command = std::make_shared<hardware_interface::CommandInterface>(
         joint, "velocity", &rate);
@@ -232,7 +232,7 @@ int main(int argc, char **argv) {
     return 11;
   assign("ml_angle");
   values[0] = .03;
-  if (controller.state_interface_configuration().names.size() != 10 ||
+  if (controller.state_interface_configuration().names.size() != 11 ||
       controller.on_activate(lifecycle) != Callback::SUCCESS ||
       !trigger(start))
     return 12;

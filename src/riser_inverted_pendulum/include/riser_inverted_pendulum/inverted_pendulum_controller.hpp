@@ -10,15 +10,15 @@
 
 namespace riser_inverted_pendulum_controller {
 
-inline constexpr std::size_t kNumWrenchInterfaces = 4;
+inline constexpr std::size_t kNumWrenchInterfaces = 5;
 inline constexpr const char *kCommandInterface = "velocity";
 inline constexpr std::array<const char *, kNumWrenchInterfaces>
-    WrenchInterfaceNames{"torque.x", "sample_time", "valid", "subject_mass_kg"};
+    WrenchInterfaceNames{"torque.x", "sample_time", "valid", "subject_mass_kg", "force.z"};
 inline constexpr std::array<const char *, 6> JointInterfaceNames{
     "position",      "velocity",      "valid",
     "reverse_limit", "forward_limit", "separation_limit"};
 
-enum WrenchInterfaceIndices { TX, SAMPLE_TIME, VALID, MASS };
+enum WrenchInterfaceIndices { TX, SAMPLE_TIME, VALID, MASS, FZ };
 enum JointInterfaceIndices {
   POSITION,
   VELOCITY,
@@ -98,5 +98,6 @@ private:
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr return_to_home_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr activate_pendulum_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr activate_cosine_stability_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr activate_buttons_;
 };
 } // namespace riser_inverted_pendulum_controller

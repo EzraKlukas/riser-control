@@ -1,6 +1,7 @@
 #include "riser_inverted_pendulum/inverted_pendulum_controller.hpp"
 #include "riser_inverted_pendulum/inverted_pendulum_logic.hpp"
 #include <controller_interface/controller_interface_base.hpp>
+#include <fstream>
 #include <hardware_interface/component_parser.hpp>
 #include <hardware_interface/introspection.hpp>
 #include <pluginlib/class_list_macros.hpp>
@@ -11,23 +12,24 @@ using Callback = controller_interface::CallbackReturn;
 using Result = controller_interface::return_type;
 
 namespace {
-const std::vector<std::string> ModelParameters{"lower_pendulum_angle_rad",
-                                               "upper_pendulum_angle_rad",
-                                               "viscosity",
-                                               "gravity",
-                                               "mass",
-                                               "height",
-                                               "max_rate_rad_s",
-                                               "is_male",
-                                               "hard_lower_angle_rad",
-                                               "hard_upper_angle_rad",
-                                               "time_torque_damping_s",
-                                               "torque_delay_ms",
-                                               "home_position_rad",
-                                               "cosine_stability_center_rad",
-                                               "cosine_stability_half_width_rad",
-                                               "cosine_stability_strength_rad",
-                                               "max_acceleration_rad_s2"};
+const std::vector<std::string> ModelParameters{
+    "lower_pendulum_angle_rad",
+    "upper_pendulum_angle_rad",
+    "viscosity",
+    "gravity",
+    "mass",
+    "height",
+    "max_rate_rad_s",
+    "is_male",
+    "hard_lower_angle_rad",
+    "hard_upper_angle_rad",
+    "time_torque_damping_s",
+    "torque_delay_ms",
+    "home_position_rad",
+    "cosine_stability_center_rad",
+    "cosine_stability_half_width_rad",
+    "cosine_stability_strength_rad",
+    "max_acceleration_rad_s2"};
 
 logic::Parameters
 model_parameters(const std::vector<rclcpp::Parameter> &current,
@@ -59,6 +61,25 @@ model_parameters(const std::vector<rclcpp::Parameter> &current,
   parameters.cosine_stability_strength_rad = values[15].as_double();
   parameters.max_acceleration_rad_s2 = values[16].as_double();
   return parameters;
+}
+
+std::vector<double> read_button_csv(const std::string &path) {
+  std::ifstream csv(path);
+  if (!csv)
+    throw std::invalid_argument("Cannot open button CSV " + path);
+  std::vector<double> samples;
+  for (std::string row; std::getline(csv, row);) {
+    std::size_t end = 0;
+    const double torque = std::stod(row, &end);
+    if (!std::isfinite(torque) ||
+        row.find_first_not_of(" \t\r", end) != std::string::npos)
+      throw std::invalid_argument("Expected one finite torque per row in " +
+                                  path);
+    samples.push_back(torque);
+  }
+  if (samples.empty() || !csv.eof())
+    throw std::invalid_argument("Could not read torque samples from " + path);
+  return samples;
 }
 
 std::size_t angle_state_count(const std::string &joint_name) {
@@ -123,6 +144,15 @@ Callback InvertedPendulumController::on_init() {
     const logic::Parameters defaults;
     auto_declare<std::string>("mode", "footplate");
     auto_declare<std::string>("read_time_interface", "");
+    auto_declare<std::string>(
+        "button_1_csv_path",
+        "src/riser_inverted_pendulum/config/button_negative.csv");
+    auto_declare<std::string>(
+        "button_2_csv_path",
+        "src/riser_inverted_pendulum/config/button_positive.csv");
+    auto_declare("button_1_threshold", 2.5);
+    auto_declare("button_2_threshold", 2.5);
+    auto_declare<std::int64_t>("button_cooldown_cycles", 50);
     auto_declare("time_torque_damping_s", defaults.time_torque_damping_s);
     auto_declare("torque_delay_ms", defaults.torque_delay_ms);
     auto_declare("home_position_rad", defaults.home_position_rad);
@@ -161,8 +191,10 @@ Callback InvertedPendulumController::on_init() {
             // parameters controlling which interfaces we're controlling will
             // require deactivation and reconfiguration.
             if (active_.load() &&
-                (name == "mode" || name == "read_time_interface")) {
-              result.reason = "Deactivate and reconfigure to change interfaces";
+                (name == "mode" || name == "read_time_interface" ||
+                 name.rfind("button_", 0) == 0)) {
+              result.reason = "Deactivate and reconfigure to change interfaces "
+                              "or button settings";
               return result;
             }
             publish_candidate_ |=
@@ -208,6 +240,12 @@ Callback InvertedPendulumController::on_init() {
                    std_srvs::srv::Trigger::Response::SharedPtr response) {
               response->success = logic_.set_state(logic::COSINE_STABILITY);
             });
+    activate_buttons_ = get_node()->create_service<std_srvs::srv::Trigger>(
+        "~/activate_buttons",
+        [this](std_srvs::srv::Trigger::Request::SharedPtr,
+               std_srvs::srv::Trigger::Response::SharedPtr response) {
+          response->success = logic_.set_state(logic::BUTTONS);
+        });
   } catch (const std::exception &error) {
     RCLCPP_ERROR(get_node()->get_logger(), "%s", error.what());
     return CallbackReturn::ERROR;
@@ -244,6 +282,21 @@ InvertedPendulumController::on_configure(const rclcpp_lifecycle::State &) {
       return Callback::ERROR;
     }
     model_rate_ = angle_rate_limit(get_robot_description(), joint_name_);
+    const auto first = node->get_parameter("button_1_csv_path").as_string();
+    const auto second = node->get_parameter("button_2_csv_path").as_string();
+    const std::array<double, 2> thresholds{
+        node->get_parameter("button_1_threshold").as_double(),
+        node->get_parameter("button_2_threshold").as_double()};
+    const auto cooldown =
+        node->get_parameter("button_cooldown_cycles").as_int();
+    if (cooldown <= 0 || !std::isfinite(thresholds[0]) ||
+        !std::isfinite(thresholds[1]) || first.empty() != second.empty())
+      throw std::invalid_argument("Button mode needs two CSV paths, finite "
+                                  "thresholds and a positive cooldown");
+    std::array<std::vector<double>, 2> trajectories;
+    if (!first.empty())
+      trajectories = {read_button_csv(first), read_button_csv(second)};
+    logic_.configure_buttons(std::move(trajectories), thresholds, cooldown);
     logic_.apply(settings, model_rate_);
     RCLCPP_INFO(node->get_logger(), "%s velocity cap %.6f rad/s",
                 joint_name_.c_str(), logic_.configuration().max_rate_rad_s);
@@ -366,7 +419,9 @@ bool InvertedPendulumController::read_torque(
   }
   if (values[VALID] != 0. && values[VALID] != 1.)
     return false;
-  sample.T_x = ankle_torque_projection_ * values[TX];
+  sample.T_x = values[TX];
+  sample.T_y = wrench_interface_.handles[FZ]->get_optional(1).value_or(
+      logic::Unavailable);
   sample.sample_time_s = values[SAMPLE_TIME];
   sample.valid = values[VALID];
   return true;
@@ -390,6 +445,7 @@ bool InvertedPendulumController::read_inputs(logic::Inputs &inputs) const {
       return false;
     inputs.separation_limit = *value == 1.;
   }
+  inputs.ankle_torque_projection = ankle_torque_projection_;
   return read_torque(inputs.ankle_wrench);
 }
 

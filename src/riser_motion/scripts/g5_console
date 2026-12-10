@@ -211,6 +211,7 @@ class Console(W.QWidget):
                 "Start cosine stability": lambda: self.pendulum_service(
                     "activate_cosine_stability"
                 ),
+                "Start buttons": lambda: self.pendulum_service("activate_buttons"),
                 "Return home": lambda: self.pendulum_service("return_to_home"),
                 "Home position (rad)": lambda: self.select_pendulum("home_position_rad"),
             },
