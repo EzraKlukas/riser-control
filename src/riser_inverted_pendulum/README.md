@@ -14,25 +14,32 @@ when balance starts from hold. The pendulum dynamics then use the
 integrated model angle and commanded rate. Angular limits and
 return-to-home use measured joint state.
 
-# Button torque perturbations
+# Button torque perturbation
 
-Set `button_1_csv_path` and `button_2_csv_path` on `inverted_pendulum` before
-configuration. Use absolute paths to headerless CSVs with one torque in N·m
-per line and one sample per update. The installed `config/button_positive.csv`
-and `config/button_negative.csv` are opposite 3 N·m half-cosine pulses lasting
-0.5 s at 1 kHz.
+The controller claims `digital_inputs/button_1` through
+`digital_inputs/button_4` when declared by the backend. Button 1 alone plays
+a perturbation. Set `button_1_csv_path` before configuration to select a
+headerless CSV with one torque in N·m per line. The default is the installed
+`config/button_negative.csv`, a 3 N·m half-cosine pulse lasting 0.5 s at
+1 kHz. An empty path disables button mode.
 
-Activate the controller and use **Start buttons** in the console or call
-`/inverted_pendulum/activate_buttons` (Trigger). Button 1 reads published
-`ankle_wrench/torque.x` and button 2 reads `ankle_wrench/force.z`. Set
-`button_1_threshold` and `button_2_threshold` in the corresponding published
-units. Measure the released and pressed values with the temporary wiring to
-pick thresholds after the existing calibration, transforms, and tare.
+Activate the calibrated controller, then choose **Start buttons** in the
+console or call `/inverted_pendulum/activate_buttons` (Trigger).
+`button_cooldown_cycles` defaults to 50. Button 1 must read low for that many
+updates before a high is accepted. After a press, the same cooldown and
+low interval are required to arm it again. Accepted presses can overlap.
+The torque scales with absolute angle up to full amplitude at 0.07 rad
+and goes through the existing soft and hard limits. If button 1 becomes
+unavailable in button mode, the controller sends zero velocity and reports
+an update error.
 
-`button_cooldown_cycles` defaults to 50. Each input must read low for that
-many updates on entry. After a press, the controller waits for the cooldown,
-then requires the same number of consecutive low updates to arm it again.
-Each accepted press adds its CSV to the already playing pulses. Both
-contributions scale with the current absolute angle, from zero at neutral
-to full amplitude at 0.07 rad. Their sum goes through the existing soft and
-hard limits. With buttons wired, use this mode for balance.
+On EtherCAT, the EL1124 channels map in terminal order to buttons 1–4.
+The driver locates the terminal by product identity downstream of the
+EK1100, with either ordering relative to the ELM3604. Healthy PDOs give
+0 or 1 for every channel, including unwired channels. A missing terminal
+or invalid process data gives NaN. The channels appear in
+`/g5_plot/dynamic_joint_states` with feedback enabled. Use
+`commissioning_disabled:=1` to check input states with drive motion inhibited.
+
+See the [Gazebo backend README](../riser_gazebo/README.md#simulated-digital-inputs)
+for the equivalent simulation controls.

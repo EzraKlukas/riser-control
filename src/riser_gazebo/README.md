@@ -268,3 +268,24 @@ mechanical domains. Bringup tests check three Gazebo angle resources and four
 carriage GPIOs, startup modes, neutral poses and derived limits. The
 [Gazebo motion test](../riser_bringup/test/gazebo_motion.py) exercises live
 calibration, controller switches and bounded playback.
+
+## Simulated digital inputs
+
+The four `digital_inputs/button_N` states start low. In the Gazebo GUI,
+open the plugin menu and add **Publisher**. Set **Message Type** to
+`gz.msgs.UInt32`, **Topic** to `/riser/digital_inputs`, and the message
+to `data: 1`. Turn **Publish** on to set button 1 high. To release it,
+turn publishing off, change the message to `data: 0`, and turn publishing
+back on. The inputs retain the last published value.
+
+Values 1, 2, 4, and 8 select buttons 1 through 4 respectively. Add them
+to set multiple inputs, or use zero to clear all four. This example sends
+one message from the command line and uses the same Gazebo transport path.
+
+```sh
+gz topic -t /riser/digital_inputs -m gz.msgs.UInt32 -p 'data: 1'
+```
+
+Launch with `motion:=true` (the default) to see the four values in
+`/g5_plot/dynamic_joint_states` and configure the inverted pendulum
+controller.

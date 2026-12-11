@@ -116,6 +116,9 @@ def setup(context):
         "type": "riser_calibration/CalibrationController"
     }
     links, joints, resources, controllers = [], [], [], ["calibration_controller"]
+    if backend == "real":
+        inputs = "".join(f'<state_interface name="button_{i}"/>' for i in range(1, 5))
+        resources.append(f'<sensor name="digital_inputs">{inputs}</sensor>')
     states = STATES.split()
     for name in enabled:
         axis = dict(axes[name])

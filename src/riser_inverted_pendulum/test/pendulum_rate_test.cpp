@@ -23,7 +23,7 @@ int main() {
     return 1;
 
   logic::Inputs inputs{};
-  inputs.ankle_wrench = {30., 0., 1., true};
+  inputs.ankle_wrench = {30., 1., true};
   if (model.update(inputs, 1., 0.001).velocity_command != 0. ||
       !model.set_state(logic::PENDULUM_ACTIVE))
     return 1;
@@ -117,7 +117,7 @@ int main() {
     return 5;
   inputs = {};
   const auto delay_tick = [&](double stamp, double torque) {
-    inputs.ankle_wrench = {torque, 0., stamp, true};
+    inputs.ankle_wrench = {torque, stamp, true};
     return delayed.update(inputs, stamp, .001);
   };
   constexpr double epoch = 1796333400.;
@@ -158,7 +158,7 @@ int main() {
   ramped.apply(settings, 1.);
   if (ramped.activate() || !ramped.set_state(logic::PENDULUM_ACTIVE))
     return 6;
-  inputs.ankle_wrench = {settings.inertia, 0., 5., true};
+  inputs.ankle_wrench = {settings.inertia, 5., true};
   double rate_before = 0.;
   for (const double gain : {0., .1464466094067262, .5, .8535533905932737, 1., 1.}) {
     const auto result = ramped.update(inputs, 5., .001);
@@ -191,7 +191,7 @@ int main() {
     return 7;
 
   inputs = {};
-  inputs.ankle_wrench = {0., 0., 6., true};
+  inputs.ankle_wrench = {0., 6., true};
   const double gravity_step =
       .971 * settings.mass * settings.gravity * settings.com_height * .001 /
       settings.inertia;
@@ -228,8 +228,7 @@ int main() {
   if (buttons.activate() || buttons.set_state(logic::BUTTONS))
     return 22;
   buttons.deactivate();
-  buttons.configure_buttons({std::vector<double>(12, 3.),
-                             std::vector<double>(12, -2.)}, {2.5, 2.5}, 2);
+  buttons.configure_button(std::vector<double>(12, 3.), 2);
   buttons.apply(settings, 1.);
   if (buttons.activate() || !buttons.set_state(logic::BUTTONS))
     return 22;
@@ -237,19 +236,25 @@ int main() {
   inputs.ankle_torque_projection = -1.;
   double previous = 0.;
   const double step = .001 / settings.inertia;
-  // Button signals, measured angle, and expected combined torque after gain.
-  for (const auto row : {std::array<double, 4>{5, 0, .07, 0}, {0, 0, .07, 0},
-                         {0, 0, .07, 0}, {5, 0, 0, 0}, {5, 0, .035, 1.5},
-                         {0, 5, -.035, .5}, {0, 5, .07, 1}, {0, 0, .09, 1},
-                         {5, 0, .035, 2}, {5, 0, .09, 4}}) {
-    inputs.ankle_wrench = {row[0], row[1], 7., true};
-    inputs.angle.position = row[2];
+  inputs.ankle_wrench = {50., 7., true};
+  // Digital level, measured angle, and expected torque after angular gain.
+  for (const auto row : {std::array<double, 3>{1, .07, 0}, {0, .07, 0},
+                         {0, .07, 0}, {1, 0, 0}, {1, .035, 1.5},
+                         {0, -.035, 1.5}, {0, .07, 3}, {1, .09, 3},
+                         {0, .035, 1.5}, {0, .09, 3}, {1, .09, 6}}) {
+    inputs.buttons[0] = row[0] == 1.;
+    inputs.buttons[1] = true;
+    inputs.angle.position = row[1];
     const auto result = buttons.update(inputs, 7., .001);
     if (result.error ||
-        std::abs(result.velocity_command - previous - row[3] * step) > 1e-12)
+        std::abs(result.velocity_command - previous - row[2] * step) > 1e-12)
       return 22;
     previous = result.velocity_command;
   }
+  inputs.buttons[0].reset();
+  const auto invalid_button = buttons.update(inputs, 7., .001);
+  if (!invalid_button.error || invalid_button.velocity_command != 0.)
+    return 22;
 
   logic::InvertedPendulumLogic switchable;
   logic::Parameters switch_parameters;
@@ -263,7 +268,7 @@ int main() {
     return 23;
 
   inputs = {};
-  inputs.ankle_wrench = {0., 0., 8., true};
+  inputs.ankle_wrench = {0., 8., true};
   const auto tick = [&](double expected_rate, double period_s = .001) {
     const auto result = switchable.update(inputs, 8., period_s);
     return !result.error &&

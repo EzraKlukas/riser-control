@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <gz/msgs/uint32.pb.h>
 #include <gz/sim/components/JointForceCmd.hh>
 #include <gz/sim/components/JointPosition.hh>
 #include <gz/sim/components/JointVelocity.hh>
@@ -164,7 +165,11 @@ class AngularSystem final : public gz_ros2_control::GazeboSimSystemInterface {
   std::array<std::shared_ptr<ForcePlateState>, 2> force_plates_{
       std::make_shared<ForcePlateState>(), std::make_shared<ForcePlateState>()};
   std::array<double, 2> force_plate_timeouts_{};
-  gz::transport::Node force_plate_transport_;
+  inline static constexpr std::array button_names_{
+      "button_1", "button_2", "button_3", "button_4"};
+  std::array<double, button_names_.size()> digital_inputs_{};
+  std::atomic<uint32_t> digital_mask_{0};
+  gz::transport::Node transport_;
 
   double
   hardware_parameter(const hardware_interface::HardwareInfo &hardware_info,
@@ -294,8 +299,24 @@ public:
     nh_ = node;
     ecm_ = &ecm;
     try {
-      if (hardware_info.sensors.size() != force_plates_.size())
-        throw std::runtime_error("Exactly two force-plate sensors required");
+      const auto digital = std::find_if(
+          hardware_info.sensors.begin(), hardware_info.sensors.end(),
+          [](const auto &sensor) { return sensor.name == "digital_inputs"; });
+      if (hardware_info.sensors.size() != force_plates_.size() + 1 ||
+          digital == hardware_info.sensors.end() ||
+          !digital->command_interfaces.empty() ||
+          digital->state_interfaces.size() != button_names_.size())
+        throw std::runtime_error("Expected digital inputs and two force plates");
+      for (std::size_t i = 0; i < button_names_.size(); ++i)
+        if (digital->state_interfaces[i].name != button_names_[i])
+          throw std::runtime_error("Invalid digital input declaration");
+      if (!transport_.Subscribe<gz::msgs::UInt32>(
+              "/riser/digital_inputs",
+              [this](const gz::msgs::UInt32 &msg) {
+                if (msg.data() < (1u << button_names_.size()))
+                  digital_mask_.store(msg.data(), std::memory_order_relaxed);
+              }))
+        throw std::runtime_error("Could not subscribe to Gazebo digital inputs");
       for (std::size_t i = 0; i < force_plates_.size(); ++i) {
         const auto sensor =
             std::find_if(hardware_info.sensors.begin(),
@@ -317,7 +338,7 @@ public:
             force_plate_timeouts_[i] <= 0)
           throw std::runtime_error("Invalid force-plate sample timeout");
         // Capture the cache by ownership: callbacks cannot outlive its storage.
-        if (!force_plate_transport_.Subscribe<gz::msgs::Wrench>(
+        if (!transport_.Subscribe<gz::msgs::Wrench>(
                 sensor->parameters.at("gz_topic"),
                 [state = force_plates_[i]](const gz::msgs::Wrench &message) {
                   state->receive(message);
@@ -560,6 +581,9 @@ public:
         interfaces.emplace_back(force_plate_names_[i],
                                 ForcePlateState::InterfaceNames[j],
                                 &force_plates_[i]->values()[j]);
+    for (std::size_t i = 0; i < button_names_.size(); ++i)
+      interfaces.emplace_back("digital_inputs", button_names_[i],
+                              &digital_inputs_[i]);
     // Read-cycle metadata is exported independently of the two sensor samples.
     interfaces.emplace_back("RiserSystem", "read_time", &read_time_s_);
     return interfaces;
@@ -724,6 +748,9 @@ public:
       invalidate_calibration();
     }
     read_time_s_ = now.seconds();
+    const auto mask = digital_mask_.load(std::memory_order_relaxed);
+    for (std::size_t i = 0; i < digital_inputs_.size(); ++i)
+      digital_inputs_[i] = (mask >> i) & 1u;
     for (std::size_t i = 0; i < force_plates_.size(); ++i)
       force_plates_[i]->read(now.nanoseconds(), force_plate_timeouts_[i]);
     try {

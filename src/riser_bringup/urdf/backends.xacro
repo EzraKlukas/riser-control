@@ -136,6 +136,12 @@
         <xacro:if value="${backend == 'gazebo'}">
           <xacro:force_plate_state name="left_force_plate" side="left" />
           <xacro:force_plate_state name="right_force_plate" side="right" />
+          <sensor name="digital_inputs">
+            <state_interface name="button_1" />
+            <state_interface name="button_2" />
+            <state_interface name="button_3" />
+            <state_interface name="button_4" />
+          </sensor>
         </xacro:if>
         <!-- Virtual actuator resources belong to the custom Gazebo adapter.
              The mock backend retains its three-coordinate contract. -->

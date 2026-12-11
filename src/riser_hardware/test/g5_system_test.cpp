@@ -480,5 +480,23 @@ int main(int argc, char **argv) {
   elm.read(true, true);
   if (elm.valid != 0 || elm.headers[2] != 0x9201)
     return 19;
+  riser_hardware::El1124 digital;
+  digital.domain = &domain;
+  digital.slave = &slaves[0];
+  digital.data = domain.bytes.data();
+  digital.bits = {0, 1, 2, 3};
+  domain.bytes[0] = 0xf0; // Unused bits can be high while all inputs are low.
+  digital.read(true);
+  if (digital.values != std::array<double, 4>{0., 0., 0., 0.})
+    return 26;
+  domain.bytes[0] = 0xf1;
+  digital.read(true);
+  if (digital.values != std::array<double, 4>{1., 0., 0., 0.})
+    return 26;
+  complete = false;
+  digital.read(true);
+  if (!std::all_of(digital.values.begin(), digital.values.end(),
+                   [](double value) { return std::isnan(value); }))
+    return 26;
   rclcpp::shutdown();
 }

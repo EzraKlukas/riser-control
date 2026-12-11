@@ -33,7 +33,11 @@ int main(int argc, char **argv) {
     <command_interface name="velocity"/><state_interface name="position"/><state_interface name="velocity"/>
     <state_interface name="valid"/><state_interface name="reverse_limit"/><state_interface name="forward_limit"/>
     <state_interface name="separation_limit"/>
-    </joint></ros2_control></robot>)";
+    </joint>
+    <sensor name="digital_inputs"><state_interface name="button_1"/>
+     <state_interface name="button_2"/><state_interface name="button_3"/>
+     <state_interface name="button_4"/></sensor>
+    </ros2_control></robot>)";
   if (controller.init(params) != Result::OK)
     return 1;
   const rclcpp_lifecycle::State lifecycle;
@@ -47,18 +51,23 @@ int main(int argc, char **argv) {
   const auto needed = controller.state_interface_configuration().names;
   const std::vector<std::string> commands_needed{"foot_plate_pitch/velocity"};
   if (controller.command_interface_configuration().names != commands_needed ||
-      needed.size() != 10)
+      needed.size() != 12 ||
+      std::vector<std::string>(needed.end() - 4, needed.end()) !=
+          std::vector<std::string>{"digital_inputs/button_1", "digital_inputs/button_2",
+                                   "digital_inputs/button_3", "digital_inputs/button_4"})
     return 3;
   double rate = NAN;
   double separation_limit = 0.;
   // A positive physical ankle torque projects to negative toes-up torque.
   // At zero mechanism angle it produces a negative mechanism rate.
-  std::array<double, 10> values{0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 1.0, 0.0, 0.0};
-  const std::array<std::string, 10> names{
+  std::array<double, 12> values{0., 0., 0., 0., 0., 2., 1., 1.};
+  const std::array<std::string, 12> names{
       "foot_plate_pitch/position", "foot_plate_pitch/velocity",
       "foot_plate_pitch/valid", "foot_plate_pitch/reverse_limit", "foot_plate_pitch/forward_limit",
       "ankle_wrench/torque.x",    "ankle_wrench/sample_time",
-      "ankle_wrench/valid",       "ankle_wrench/subject_mass_kg", "ankle_wrench/force.z"};
+      "ankle_wrench/valid",
+      "digital_inputs/button_1", "digital_inputs/button_2",
+      "digital_inputs/button_3", "digital_inputs/button_4"};
   const auto assign = [&](const std::string &joint) {
     command = std::make_shared<hardware_interface::CommandInterface>(
         joint, "velocity", &rate);
@@ -93,6 +102,8 @@ int main(int argc, char **argv) {
   auto client_node = std::make_shared<rclcpp::Node>("return_test_client");
   auto start = client_node->create_client<std_srvs::srv::Trigger>(
       "/balance_mode_test/activate_pendulum");
+  auto start_buttons = client_node->create_client<std_srvs::srv::Trigger>(
+      "/balance_mode_test/activate_buttons");
   auto recenter = client_node->create_client<std_srvs::srv::Trigger>(
       "/balance_mode_test/return_to_home");
   auto start_cosine = client_node->create_client<std_srvs::srv::Trigger>(
@@ -239,7 +250,7 @@ int main(int argc, char **argv) {
     return 11;
   assign("ml_angle");
   values[0] = .03;
-  if (controller.state_interface_configuration().names.size() != 11 ||
+  if (controller.state_interface_configuration().names.size() != 13 ||
       controller.on_activate(lifecycle) != Callback::SUCCESS ||
       !trigger(start))
     return 12;
@@ -265,6 +276,25 @@ int main(int argc, char **argv) {
   values[2] = 0.;
   if (tick() != Result::ERROR || rate != 0.)
     return 16;
+  values[2] = 1.;
+  if (controller.on_deactivate(lifecycle) != Callback::SUCCESS ||
+      controller.on_activate(lifecycle) != Callback::SUCCESS)
+    return 23;
+  values[0] = .03;
+  values[8] = 1.;
+  if (!trigger(start_buttons) || tick() != Result::OK || rate != 0.)
+    return 23;
+  values[8] = 0.;
+  values[9] = 1.;
+  for (int i = 0; i < 50; ++i)
+    if (tick() != Result::OK || rate != 0.)
+      return 23;
+  values[8] = 1.;
+  if (tick() != Result::OK || tick() != Result::OK || rate >= 0.)
+    return 23;
+  values[8] = 2.;
+  if (tick() != Result::ERROR || rate != 0.)
+    return 23;
   controller.on_deactivate(lifecycle);
   controller.release_interfaces();
   rclcpp::shutdown();

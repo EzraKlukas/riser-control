@@ -35,7 +35,7 @@ def test_angular_interfaces_and_shared_geometry():
                 assert [j.get("name") for j in control.findall("joint")] == expected
                 expected_gpios = ["top_motor", "torso_motor", "hip_motor", "bottom_motor"] if backend == "gazebo" else []
                 assert [g.get("name") for g in control.findall("gpio")] == expected_gpios
-                expected_sensors = ["left_force_plate", "right_force_plate"] if backend == "gazebo" else []
+                expected_sensors = ["left_force_plate", "right_force_plate", "digital_inputs"] if backend == "gazebo" else []
                 assert [s.get("name") for s in control.findall("sensor")] == expected_sensors
                 for name in expected_gpios:
                     assert root.find(f"joint[@name='{name}']") is None
@@ -99,7 +99,12 @@ def test_gazebo_enabled_axes(axes, motors, angles):
     # The full physical model and wrench inputs remain present.
     assert root.find("joint[@name='backboard_pitch']") is not None
     assert control.find("joint[@name='foot_plate_pitch']/state_interface[@name='position']") is not None
-    assert len(control.findall("sensor")) == 2
+    assert len(control.findall("sensor")) == 3
+    digital = control.find("sensor[@name='digital_inputs']")
+    assert [state.get("name") for state in digital.findall("state_interface")] == [
+        f"button_{i}" for i in range(1, 5)
+    ]
+    assert digital.find("command_interface") is None
 
 
 def test_independent_sensing_paths_and_contact_geometry():

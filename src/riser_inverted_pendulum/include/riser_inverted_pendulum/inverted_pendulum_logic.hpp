@@ -14,6 +14,7 @@ namespace riser_inverted_pendulum_controller::logic {
 
 inline constexpr double Unavailable = std::numeric_limits<double>::quiet_NaN();
 inline constexpr std::int64_t MaxTorqueDelayMs = 1000;
+inline constexpr std::size_t ButtonCount = 4;
 
 // will expand, sub state-machines as necessary.
 // services the main mechanism for switching between states.
@@ -31,7 +32,6 @@ struct Button {
   std::vector<double> perturbation;
   std::vector<std::size_t> trigger_indices;
   std::size_t cooldown_cycles = 1, cooldown_left = 0, low_cycles = 0;
-  double threshold = 2.5;
 
   void reset() {
     std::fill(trigger_indices.begin(), trigger_indices.end(),
@@ -39,11 +39,11 @@ struct Button {
     cooldown_left = low_cycles = 0;
   }
 
-  double torque_contribution(double signal) {
+  double torque_contribution(bool high) {
     bool pressed = false;
     if (cooldown_left > 0) {
       --cooldown_left;
-    } else if (signal > threshold) {
+    } else if (high) {
       pressed = low_cycles == cooldown_cycles;
       low_cycles = 0;
       if (pressed)
@@ -66,7 +66,7 @@ struct Button {
 };
 
 struct TorqueSample {
-  double T_x, T_y, sample_time_s = Unavailable;
+  double T_x, sample_time_s = Unavailable;
   bool valid = false;
 };
 
@@ -77,6 +77,7 @@ struct JointSample {
 struct Inputs {
   TorqueSample ankle_wrench;
   JointSample angle;
+  std::array<std::optional<bool>, ButtonCount> buttons;
   bool reverse_limit = false, forward_limit = false;
   bool separation_limit = false;
   double ankle_torque_projection = 1.;
@@ -202,27 +203,21 @@ public:
     configuration_ = next;
   }
 
-  void configure_buttons(std::array<std::vector<double>, 2> trajectories,
-                         const std::array<double, 2> &thresholds,
-                         std::size_t cooldown_cycles) {
-    for (std::size_t i = 0; i < buttons_.size(); ++i) {
-      auto &button = buttons_[i];
-      button.perturbation.swap(trajectories[i]);
-      button.threshold = thresholds[i];
-      button.cooldown_cycles = cooldown_cycles;
-      // One slot per cooldown is enough even before counting the release.
-      const auto n = button.perturbation.size();
-      button.trigger_indices.resize(n ? 1 + (n - 1) / cooldown_cycles : 0);
-      button.reset();
-    }
-    buttons_configured_.store(!buttons_[0].perturbation.empty() &&
-                              !buttons_[1].perturbation.empty());
+  void configure_button(std::vector<double> trajectory,
+                        std::size_t cooldown_cycles) {
+    button_.perturbation.swap(trajectory);
+    button_.cooldown_cycles = cooldown_cycles;
+    // Reserve playback slots before activation so accepted presses can overlap.
+    const auto n = button_.perturbation.size();
+    button_.trigger_indices.resize(n ? 1 + (n - 1) / cooldown_cycles : 0);
+    button_.reset();
+    button_configured_.store(n != 0);
   }
 
   bool set_state(PendulumState state) {
     auto current = requested_state_.load();
     if (current == INACTIVE || current == state || is_returning(current) ||
-        (state == BUTTONS && !buttons_configured_.load()))
+        (state == BUTTONS && !button_configured_.load()))
       return false;
     return requested_state_.compare_exchange_strong(current, state);
   }
@@ -259,7 +254,6 @@ public:
     UpdateResult result;
     if (!active_ || !inputs.ankle_wrench.valid ||
         !std::isfinite(inputs.ankle_wrench.T_x) ||
-        (requested == BUTTONS && !std::isfinite(inputs.ankle_wrench.T_y)) ||
         !std::isfinite(inputs.ankle_wrench.sample_time_s) ||
         !std::isfinite(inputs.angle.position) ||
         !std::isfinite(inputs.angle.velocity) || !std::isfinite(time_s) ||
@@ -294,8 +288,7 @@ public:
 
     if (state_ != requested) {
       if (requested == BUTTONS)
-        for (auto &button : buttons_)
-          button.reset();
+        button_.reset();
       if (!(is_balancing(state_) && is_balancing(requested)))
         state_seconds_s = 0.;
       state_ = requested;
@@ -311,8 +304,12 @@ public:
       const bool button_mode = state_ == BUTTONS;
       double tau_x = 0.;
       if (button_mode) {
-        tau_x = buttons_[0].torque_contribution(inputs.ankle_wrench.T_x) +
-                buttons_[1].torque_contribution(inputs.ankle_wrench.T_y);
+        if (!inputs.buttons[0].has_value()) {
+          button_.reset();
+          result.error = "Invalid digital input for button 1";
+          return result;
+        }
+        tau_x = button_.torque_contribution(*inputs.buttons[0]);
         if (!std::isfinite(tau_x)) {
           result.error = "Button torque is nonfinite";
           return result;
@@ -523,7 +520,7 @@ private:
   std::array<TimedTorque, 1028> torque_history_{};
   std::size_t torque_next_ = 0, torque_count_ = 0;
   Configuration configuration_;
-  std::array<Button, 2> buttons_;
-  std::atomic<bool> buttons_configured_{false};
+  Button button_;
+  std::atomic<bool> button_configured_{false};
 };
 } // namespace riser_inverted_pendulum_controller::logic

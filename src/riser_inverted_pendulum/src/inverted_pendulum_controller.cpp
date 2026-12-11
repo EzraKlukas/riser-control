@@ -1,5 +1,6 @@
 #include "riser_inverted_pendulum/inverted_pendulum_controller.hpp"
 #include "riser_inverted_pendulum/inverted_pendulum_logic.hpp"
+#include <ament_index_cpp/get_package_share_directory.hpp>
 #include <controller_interface/controller_interface_base.hpp>
 #include <fstream>
 #include <hardware_interface/component_parser.hpp>
@@ -89,10 +90,9 @@ std::size_t angle_state_count(const std::string &joint_name) {
                                   : static_cast<std::size_t>(SEPARATION_LIMIT);
 }
 
-double angle_rate_limit(const std::string &description,
+double angle_rate_limit(const std::vector<hardware_interface::HardwareInfo> &components,
                         const std::string &joint_name) {
-  for (const auto &component :
-       hardware_interface::parse_control_resources_from_urdf(description)) {
+  for (const auto &component : components) {
     for (const auto &joint : component.joints) {
       if (joint.name != joint_name)
         continue;
@@ -130,6 +130,9 @@ InvertedPendulumController::state_interface_configuration() const {
     names.push_back(wrench_source_name_ + "/" + name);
   if (!read_time_name_.empty())
     names.push_back(read_time_name_);
+  for (const auto &name : button_names_)
+    if (!name.empty())
+      names.push_back(name);
   return {controller_interface::interface_configuration_type::INDIVIDUAL,
           names};
 }
@@ -148,12 +151,8 @@ Callback InvertedPendulumController::on_init() {
     auto_declare<std::string>("read_time_interface", "");
     auto_declare<std::string>(
         "button_1_csv_path",
-        "src/riser_inverted_pendulum/config/button_negative.csv");
-    auto_declare<std::string>(
-        "button_2_csv_path",
-        "src/riser_inverted_pendulum/config/button_positive.csv");
-    auto_declare("button_1_threshold", 2.5);
-    auto_declare("button_2_threshold", 2.5);
+        ament_index_cpp::get_package_share_directory("riser_inverted_pendulum") +
+            "/config/button_negative.csv");
     auto_declare<std::int64_t>("button_cooldown_cycles", 50);
     auto_declare("time_torque_damping_s", defaults.time_torque_damping_s);
     auto_declare("torque_delay_ms", defaults.torque_delay_ms);
@@ -296,22 +295,30 @@ InvertedPendulumController::on_configure(const rclcpp_lifecycle::State &) {
       RCLCPP_ERROR(node->get_logger(), "%s", error);
       return Callback::ERROR;
     }
-    model_rate_ = angle_rate_limit(get_robot_description(), joint_name_);
-    const auto first = node->get_parameter("button_1_csv_path").as_string();
-    const auto second = node->get_parameter("button_2_csv_path").as_string();
-    const std::array<double, 2> thresholds{
-        node->get_parameter("button_1_threshold").as_double(),
-        node->get_parameter("button_2_threshold").as_double()};
-    const auto cooldown =
-        node->get_parameter("button_cooldown_cycles").as_int();
-    if (cooldown <= 0 || !std::isfinite(thresholds[0]) ||
-        !std::isfinite(thresholds[1]) || first.empty() != second.empty())
-      throw std::invalid_argument("Button mode needs two CSV paths, finite "
-                                  "thresholds and a positive cooldown");
-    std::array<std::vector<double>, 2> trajectories;
-    if (!first.empty())
-      trajectories = {read_button_csv(first), read_button_csv(second)};
-    logic_.configure_buttons(std::move(trajectories), thresholds, cooldown);
+    const auto components =
+        hardware_interface::parse_control_resources_from_urdf(get_robot_description());
+    model_rate_ = angle_rate_limit(components, joint_name_);
+    button_names_.fill({});
+    for (const auto &component : components) {
+      for (const auto &sensor : component.sensors) {
+        if (sensor.name != "digital_inputs")
+          continue;
+        for (std::size_t i = 0; i < button_names_.size(); ++i) {
+          const auto channel = "button_" + std::to_string(i + 1);
+          if (std::any_of(sensor.state_interfaces.begin(), sensor.state_interfaces.end(),
+                          [&](const auto &state) { return state.name == channel; }))
+            button_names_[i] = sensor.name + "/" + channel;
+        }
+      }
+    }
+    const auto csv = node->get_parameter("button_1_csv_path").as_string();
+    const auto cooldown = node->get_parameter("button_cooldown_cycles").as_int();
+    if (cooldown <= 0)
+      throw std::invalid_argument("Button cooldown must be positive");
+    logic_.configure_button(csv.empty() || button_names_[0].empty()
+                                ? std::vector<double>{}
+                                : read_button_csv(csv),
+                            cooldown);
     logic_.apply(settings, model_rate_);
     RCLCPP_INFO(node->get_logger(), "%s velocity cap %.6f rad/s",
                 joint_name_.c_str(), logic_.configuration().max_rate_rad_s);
@@ -372,6 +379,21 @@ InvertedPendulumController::on_activate(const rclcpp_lifecycle::State &) {
     }
     wrench_interface_.handles[component] = &*found;
   }
+  for (std::size_t i = 0; i < button_names_.size(); ++i) {
+    const auto &name = button_names_[i];
+    if (name.empty())
+      continue;
+    const auto found = std::find_if(
+        state_interfaces_.begin(), state_interfaces_.end(),
+        [&](const auto &interface) { return interface.get_name() == name; });
+    if (found == state_interfaces_.end()) {
+      RCLCPP_ERROR(get_node()->get_logger(), "Missing state interface %s",
+                   name.c_str());
+      reset();
+      return Callback::ERROR;
+    }
+    button_handles_[i] = &*found;
+  }
   if (!read_time_name_.empty()) {
     const auto found =
         std::find_if(state_interfaces_.begin(), state_interfaces_.end(),
@@ -423,7 +445,7 @@ InvertedPendulumController::on_cleanup(const rclcpp_lifecycle::State &) {
 
 bool InvertedPendulumController::read_torque(
     logic::TorqueSample &sample) const {
-  std::array<double, MASS> values{};
+  std::array<double, kNumWrenchInterfaces> values{};
   for (std::size_t i = 0; i < values.size(); ++i) {
     if (!wrench_interface_.handles[i])
       return false;
@@ -435,8 +457,6 @@ bool InvertedPendulumController::read_torque(
   if (values[VALID] != 0. && values[VALID] != 1.)
     return false;
   sample.T_x = values[TX];
-  sample.T_y = wrench_interface_.handles[FZ]->get_optional(1).value_or(
-      logic::Unavailable);
   sample.sample_time_s = values[SAMPLE_TIME];
   sample.valid = values[VALID];
   return true;
@@ -460,6 +480,13 @@ bool InvertedPendulumController::read_inputs(logic::Inputs &inputs) const {
       return false;
     inputs.separation_limit = *value == 1.;
   }
+  for (std::size_t i = 0; i < button_handles_.size(); ++i) {
+    if (const auto *handle = button_handles_[i]) {
+      const auto value = handle->get_optional(1);
+      if (value && (*value == 0. || *value == 1.))
+        inputs.buttons[i] = *value == 1.;
+    }
+  }
   inputs.ankle_torque_projection = ankle_torque_projection_;
   return read_torque(inputs.ankle_wrench);
 }
@@ -472,6 +499,7 @@ void InvertedPendulumController::reset() {
   logic_.deactivate();
   angle_ = {};
   wrench_interface_ = {};
+  button_handles_.fill(nullptr);
   read_time_ = nullptr;
   previous_read_time_s_ = logic::Unavailable;
   active_.store(false);

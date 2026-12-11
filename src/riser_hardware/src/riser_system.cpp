@@ -1,6 +1,7 @@
 #include "controller_timing.hpp"
 #include "cycle_profile.hpp"
 #include "dc_profile.hpp"
+#include "el1124.hpp"
 #include "elm3604.hpp"
 #include "footplate_pitch.hpp"
 #include "g5_axis.hpp"
@@ -91,6 +92,9 @@ class RiserSystem final : public hardware_interface::SystemInterface {
   std::atomic<bool> ml_valid_{false};
   std::atomic<unsigned> lateral_claim_{0};
   Elm3604 elm_;
+  El1124 digital_;
+  bool has_digital_inputs_ = false;
+  int digital_position_ = -1;
   bool force_plates_ = false;
   int coupler_position_ = -1, terminal_position_ = -1;
   std::vector<double> excluded_discovered_;
@@ -150,14 +154,14 @@ class RiserSystem final : public hardware_interface::SystemInterface {
     ec_master_info_t bus{};
     if (ecrt_master(master_, &bus))
       throw std::runtime_error("Cannot read EtherCAT master inventory");
-    if (bus.scan_busy || !bus.link_up || bus.slave_count > 6)
+    if (bus.scan_busy || !bus.link_up)
       throw std::runtime_error("EtherCAT topology unavailable: link " +
                                std::string(bus.link_up ? "up" : "down") +
                                ", slaves " + std::to_string(bus.slave_count) +
                                ", scan busy " + std::to_string(bus.scan_busy));
     std::vector<G5Identity> detected;
     std::set<uint32_t> peripherals;
-    int coupler = -1, terminal = -1;
+    int coupler = -1, terminal = -1, digital = -1;
     for (unsigned i = 0; i < bus.slave_count; ++i) {
       ec_slave_info_t found{};
       if (ecrt_master_get_slave(master_, i, &found))
@@ -172,6 +176,11 @@ class RiserSystem final : public hardware_interface::SystemInterface {
           found.product_code == Elm3604::product &&
           found.revision_number == Elm3604::revision && terminal < 0) {
         terminal = i;
+        peripherals.insert(i);
+      }
+      if (found.vendor_id == Elm3604::vendor &&
+          found.product_code == El1124::product && digital < 0) {
+        digital = i;
         peripherals.insert(i);
       }
       detected.push_back({found.vendor_id, found.product_code,
@@ -191,16 +200,23 @@ class RiserSystem final : public hardware_interface::SystemInterface {
                            enabled});
     }
     validate_topology(addresses, detected, peripherals);
-    if (force_plates_ && (coupler < 0 || terminal != coupler + 1 ||
-                          (elm_.domain && (coupler != coupler_position_ ||
-                                           terminal != terminal_position_))))
+    // Discover terminals by identity anywhere downstream of the coupler.
+    if ((terminal >= 0 && (coupler < 0 || terminal <= coupler)) ||
+        (force_plates_ && terminal < 0) ||
+        (elm_.domain && (coupler != coupler_position_ ||
+                         terminal != terminal_position_)))
       throw std::runtime_error(
-          "Expected the EK1100 followed by the ELM3604-0002");
+          "Expected the ELM3604-0002 downstream of the EK1100");
+    if ((digital >= 0 && (coupler < 0 || digital <= coupler)) ||
+        (digital_.domain && digital != digital_position_))
+      throw std::runtime_error(
+          "Expected the configured EL1124 downstream of the EK1100");
+    digital_position_ = digital;
     coupler_position_ = coupler;
     terminal_position_ = terminal;
     for (size_t i = 0; i < info_.sensors.size(); ++i) {
       const auto &sensor = info_.sensors[i].name;
-      if (is_force_plate(sensor))
+      if (is_force_plate(sensor) || sensor == El1124::name)
         continue;
       const auto name = sensor.substr(0, sensor.size() - 9) + "_motor";
       const auto found =
@@ -231,6 +247,7 @@ class RiserSystem final : public hardware_interface::SystemInterface {
     domain_ = nullptr;
     epoch_ = {};
     elm_ = {};
+    digital_ = {};
     pitch_ = {};
     pitch_valid_ = false;
     read_time_s_ = read_time_monotonic_s_ = NAN;
@@ -292,6 +309,7 @@ class RiserSystem final : public hardware_interface::SystemInterface {
     }
     const int queued = ecrt_domain_queue(domain_);
     const int elm_queued = force_plates_ ? ecrt_domain_queue(elm_.domain) : 0;
+    digital_.queue();
     if (elm_queued)
       elm_.clear();
 
@@ -531,6 +549,19 @@ public:
       return hardware_interface::CallbackReturn::ERROR;
     excluded_discovered_.assign(info.sensors.size(), NAN);
     for (const auto &sensor : info.sensors) {
+      if (sensor.name == El1124::name) {
+        if (has_digital_inputs_ || !sensor.command_interfaces.empty() ||
+            sensor.state_interfaces.size() != El1124::channels.size())
+          return hardware_interface::CallbackReturn::ERROR;
+        for (const auto *channel : El1124::channels)
+          if (std::none_of(sensor.state_interfaces.begin(),
+                           sensor.state_interfaces.end(), [channel](const auto &state) {
+                             return state.name == channel;
+                           }))
+            return hardware_interface::CallbackReturn::ERROR;
+        has_digital_inputs_ = true;
+        continue;
+      }
       if (is_force_plate(sensor.name)) {
         force_plates_ = true;
         continue;
@@ -636,8 +667,13 @@ public:
       result.emplace_back(info_.name, "read_time_monotonic",
                           &read_time_monotonic_s_);
     }
+    if (has_digital_inputs_)
+      for (std::size_t i = 0; i < El1124::channels.size(); ++i)
+        result.emplace_back(El1124::name, El1124::channels[i],
+                            &digital_.values[i]);
     for (size_t i = 0; i < info_.sensors.size(); ++i)
-      if (!is_force_plate(info_.sensors[i].name))
+      if (!is_force_plate(info_.sensors[i].name) &&
+          info_.sensors[i].name != El1124::name)
         result.emplace_back(info_.sensors[i].name, "discovered",
                             &excluded_discovered_[i]);
     return result;
@@ -785,8 +821,12 @@ public:
                            info_.hardware_parameters.at("elm_gain_excitation"),
                            elm_shift, capture)))
         throw std::runtime_error("Cannot configure the ELM3604 input domain");
+      if (has_digital_inputs_ && digital_position_ >= 0)
+        digital_.configure(master_, digital_position_, Elm3604::vendor);
       if (ecrt_master_activate(master_) || !(data_ = ecrt_domain_data(domain_)))
         throw std::runtime_error("master activation failed");
+      if (digital_.domain && !(digital_.data = ecrt_domain_data(digital_.domain)))
+        throw std::runtime_error("Missing EL1124 process data");
       if (force_plates_ && !(elm_.data = ecrt_domain_data(elm_.domain)))
         throw std::runtime_error("Missing ELM3604 process data");
       if (capture && force_plates_ &&
@@ -857,6 +897,7 @@ public:
       send(true);
     shutdown_confirmed_ = false;
     elm_.clear();
+    digital_.values.fill(NAN);
     pitch_.read(false, 0, 0);
     pitch_valid_ = false;
     read_time_s_ = read_time_monotonic_s_ = NAN;
@@ -1017,6 +1058,7 @@ public:
     const int process_result = ecrt_domain_process(domain_);
     ec_domain_state_t domain{};
     const int domain_result = ecrt_domain_state(domain_, &domain);
+    digital_.read(!receive_result);
     if (force_plates_) {
       elm_.read(!time_result && !receive_result, profiling);
       if (elm_.valid) {
