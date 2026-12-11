@@ -31,7 +31,8 @@ const std::vector<std::string> ModelParameters{
     "cosine_stability_half_width_rad",
     "cosine_stability_strength_rad",
     "max_acceleration_rad_s2",
-    "feed_forward"};
+    "feed_forward",
+    "button_torque_gain"};
 
 logic::Parameters
 model_parameters(const std::vector<rclcpp::Parameter> &current,
@@ -63,6 +64,7 @@ model_parameters(const std::vector<rclcpp::Parameter> &current,
   parameters.cosine_stability_strength_rad = values[15].as_double();
   parameters.max_acceleration_rad_s2 = values[16].as_double();
   parameters.feed_forward = values[17].as_bool();
+  parameters.button_torque_gain = values[18].as_double();
   return parameters;
 }
 
@@ -149,11 +151,12 @@ Callback InvertedPendulumController::on_init() {
     const logic::Parameters defaults;
     auto_declare<std::string>("mode", "footplate");
     auto_declare<std::string>("read_time_interface", "");
-    auto_declare<std::string>(
-        "button_1_csv_path",
-        ament_index_cpp::get_package_share_directory("riser_inverted_pendulum") +
-            "/config/button_negative.csv");
+    auto_declare<std::string>("button_1_csv_path",
+                              ament_index_cpp::get_package_share_directory(
+                                  "riser_inverted_pendulum") +
+                                  "/config/button_negative.csv");
     auto_declare<std::int64_t>("button_cooldown_cycles", 50);
+    auto_declare("button_torque_gain", defaults.button_torque_gain);
     auto_declare("time_torque_damping_s", defaults.time_torque_damping_s);
     auto_declare("torque_delay_ms", defaults.torque_delay_ms);
     auto_declare("home_position_rad", defaults.home_position_rad);
@@ -206,7 +209,8 @@ Callback InvertedPendulumController::on_init() {
             // require deactivation and reconfiguration.
             if (active_.load() &&
                 (name == "mode" || name == "read_time_interface" ||
-                 name.rfind("button_", 0) == 0)) {
+                 name == "button_1_csv_path" ||
+                 name == "button_cooldown_cycles")) {
               result.reason = "Deactivate and reconfigure to change interfaces "
                               "or button settings";
               return result;
@@ -312,13 +316,15 @@ InvertedPendulumController::on_configure(const rclcpp_lifecycle::State &) {
       }
     }
     const auto csv = node->get_parameter("button_1_csv_path").as_string();
-    const auto cooldown = node->get_parameter("button_cooldown_cycles").as_int();
+    const auto cooldown =
+        node->get_parameter("button_cooldown_cycles").as_int();
     if (cooldown <= 0)
       throw std::invalid_argument("Button cooldown must be positive");
-    logic_.configure_button(csv.empty() || button_names_[0].empty()
-                                ? std::vector<double>{}
-                                : read_button_csv(csv),
-                            cooldown);
+    const bool button_available = !button_names_[logic::TorqueButtonIndex].empty();
+    logic_.configure_button(
+        button_available && !csv.empty() ? read_button_csv(csv)
+                                         : std::vector<double>{},
+        cooldown);
     logic_.apply(settings, model_rate_);
     RCLCPP_INFO(node->get_logger(), "%s velocity cap %.6f rad/s",
                 joint_name_.c_str(), logic_.configuration().max_rate_rad_s);

@@ -17,21 +17,30 @@ return-to-home use measured joint state.
 # Button torque perturbation
 
 The controller claims `digital_inputs/button_1` through
-`digital_inputs/button_4` when declared by the backend. Button 1 alone plays
-a perturbation. Set `button_1_csv_path` before configuration to select a
+`digital_inputs/button_4` when declared by the backend. Button 4 triggers
+the perturbation. The waveform still uses the existing
+`button_1_csv_path` startup parameter. It selects a
 headerless CSV with one torque in N·m per line. The default is the installed
 `config/button_negative.csv`, a 3 N·m half-cosine pulse lasting 0.5 s at
 1 kHz. An empty path disables button mode.
 
 Activate the calibrated controller, then choose **Start buttons** in the
 console or call `/inverted_pendulum/activate_buttons` (Trigger).
-`button_cooldown_cycles` defaults to 50. Button 1 must read low for that many
+`button_cooldown_cycles` defaults to 50. Button 4 must read low for that many
 updates before a high is accepted. After a press, the same cooldown and
 low interval are required to arm it again. Accepted presses can overlap.
 The torque scales with absolute angle up to full amplitude at 0.07 rad
-and goes through the existing soft and hard limits. If button 1 becomes
+and goes through the existing soft and hard limits. If button 4 becomes
 unavailable in button mode, the controller sends zero velocity and reports
 an update error.
+
+`button_torque_gain` defaults to `1.0`. Change it while the controller is
+active to scale the button waveform, including a pulse already playing.
+Use `-1.0` to reverse the waveform, `2.0` to double it, or `0.0` to mute it.
+
+```sh
+ros2 param set /inverted_pendulum button_torque_gain -1.0
+```
 
 On EtherCAT, the EL1124 channels map in terminal order to buttons 1–4.
 The driver locates the terminal by product identity downstream of the

@@ -15,6 +15,7 @@ namespace riser_inverted_pendulum_controller::logic {
 inline constexpr double Unavailable = std::numeric_limits<double>::quiet_NaN();
 inline constexpr std::int64_t MaxTorqueDelayMs = 1000;
 inline constexpr std::size_t ButtonCount = 4;
+inline constexpr std::size_t TorqueButtonIndex = 3; // Digital input button 4.
 
 // will expand, sub state-machines as necessary.
 // services the main mechanism for switching between states.
@@ -103,6 +104,7 @@ struct Parameters {
   double cosine_stability_center_rad = 0.;
   double cosine_stability_half_width_rad = 0.01;
   double cosine_stability_strength_rad = 0.;
+  double button_torque_gain = 1.;
   bool is_male = true; // for gender-based constants.
   bool feed_forward = false;
   // to add and implement later: inertia gain, footplate scaling, backboard
@@ -126,6 +128,7 @@ struct Configuration {
   double cosine_stability_center_rad = 0.;
   double cosine_stability_half_width_rad = 0.01;
   double cosine_stability_strength_rad = 0.;
+  double button_torque_gain = 1.;
   bool feed_forward = false;
 
   bool ml = true;
@@ -165,6 +168,8 @@ public:
       return "Torque delay must be between 0 and 1000 ms";
     if (!std::isfinite(p.mass) || p.mass <= 0.)
       return "Mass must be positive and finite";
+    if (!std::isfinite(p.button_torque_gain))
+      return "Button torque gain must be finite";
 
     if (!std::isfinite(p.cosine_stability_center_rad) ||
         !std::isfinite(p.cosine_stability_half_width_rad) ||
@@ -188,6 +193,7 @@ public:
     next.cosine_stability_center_rad = p.cosine_stability_center_rad;
     next.cosine_stability_half_width_rad = p.cosine_stability_half_width_rad;
     next.cosine_stability_strength_rad = p.cosine_stability_strength_rad;
+    next.button_torque_gain = p.button_torque_gain;
     next.feed_forward = p.feed_forward;
     next.com_height = (p.is_male ? 0.56 : 0.54) * p.height;
     next.inertia = (p.is_male ? 0.35 : 0.33) * p.mass * (p.height * p.height);
@@ -304,18 +310,21 @@ public:
       const bool button_mode = state_ == BUTTONS;
       double tau_x = 0.;
       if (button_mode) {
-        if (!inputs.buttons[0].has_value()) {
+        const auto &button = inputs.buttons[TorqueButtonIndex];
+        if (!button.has_value()) {
           button_.reset();
-          result.error = "Invalid digital input for button 1";
+          result.error = "Invalid digital input for button 4";
           return result;
         }
-        tau_x = button_.torque_contribution(*inputs.buttons[0]);
+        constexpr double full_gain_angle_rad = 0.07;
+        const double angle_gain =
+            std::min(std::abs(theta) / full_gain_angle_rad, 1.);
+        tau_x = button_.torque_contribution(*button) *
+                (c.button_torque_gain * angle_gain);
         if (!std::isfinite(tau_x)) {
           result.error = "Button torque is nonfinite";
           return result;
         }
-        constexpr double full_gain_angle_rad = 0.07;
-        tau_x *= std::min(std::abs(theta) / full_gain_angle_rad, 1.);
       } else if (const auto torque = delayed_torque(c.torque_delay_ms)) {
         tau_x = *torque;
       } else {

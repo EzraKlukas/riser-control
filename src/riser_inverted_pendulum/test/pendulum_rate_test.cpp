@@ -221,6 +221,12 @@ int main() {
     return 9;
 
   logic::InvertedPendulumLogic buttons;
+  logic::Parameters invalid_button_parameters;
+  invalid_button_parameters.button_torque_gain = logic::Unavailable;
+  logic::Configuration unused_settings;
+  if (!logic::InvertedPendulumLogic::prepare(invalid_button_parameters,
+                                             unused_settings))
+    return 22;
   settings.gravity = 0.;
   settings.lower_pendulum_angle_rad = -.12;
   settings.upper_pendulum_angle_rad = .12;
@@ -237,24 +243,51 @@ int main() {
   double previous = 0.;
   const double step = .001 / settings.inertia;
   inputs.ankle_wrench = {50., 7., true};
-  // Digital level, measured angle, and expected torque after angular gain.
-  for (const auto row : {std::array<double, 3>{1, .07, 0}, {0, .07, 0},
-                         {0, .07, 0}, {1, 0, 0}, {1, .035, 1.5},
-                         {0, -.035, 1.5}, {0, .07, 3}, {1, .09, 3},
-                         {0, .035, 1.5}, {0, .09, 3}, {1, .09, 6}}) {
-    inputs.buttons[0] = row[0] == 1.;
-    inputs.buttons[1] = true;
-    inputs.angle.position = row[1];
+  // Digital level and expected torque at full angular gain.
+  inputs.angle.position = .09;
+  for (const auto row : {std::array<double, 2>{1, 0}, {0, 0}, {0, 0},
+                         {1, 3}, {1, 3}, {0, 3}, {0, 3}, {1, 3},
+                         {0, 3}, {0, 3}, {1, 6}}) {
+    inputs.buttons[0] = true;
+    inputs.buttons[3] = row[0] == 1.;
     const auto result = buttons.update(inputs, 7., .001);
     if (result.error ||
-        std::abs(result.velocity_command - previous - row[2] * step) > 1e-12)
+        std::abs(result.velocity_command - previous - row[1] * step) > 1e-12)
       return 22;
     previous = result.velocity_command;
   }
-  inputs.buttons[0].reset();
+  // Both pulses are still playing at full angular gain.
+  for (const double gain : {-1., 2., 0.}) {
+    settings.button_torque_gain = gain;
+    buttons.apply(settings, 1.);
+    const auto result = buttons.update(inputs, 7., .001);
+    if (result.error ||
+        std::abs(result.velocity_command - previous - gain * 6. * step) > 1e-12)
+      return 22;
+    previous = result.velocity_command;
+  }
+  inputs.buttons[3].reset();
   const auto invalid_button = buttons.update(inputs, 7., .001);
   if (!invalid_button.error || invalid_button.velocity_command != 0.)
     return 22;
+
+  settings.button_torque_gain = 1.;
+  buttons.apply(settings, 1.);
+  for (const double angle : {0., .035, -.035}) {
+    buttons.deactivate();
+    if (buttons.activate() || !buttons.set_state(logic::BUTTONS))
+      return 22;
+    inputs.angle.position = angle;
+    inputs.buttons[3] = false;
+    if (buttons.update(inputs, 7., .001).velocity_command != 0. ||
+        buttons.update(inputs, 7., .001).velocity_command != 0.)
+      return 22;
+    inputs.buttons[3] = true;
+    const auto pulse = buttons.update(inputs, 7., .001);
+    const double torque = angle == 0. ? 0. : 1.5;
+    if (pulse.error || std::abs(pulse.velocity_command - torque * step) > 1e-12)
+      return 22;
+  }
 
   logic::InvertedPendulumLogic switchable;
   logic::Parameters switch_parameters;

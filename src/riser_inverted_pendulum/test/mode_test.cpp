@@ -281,18 +281,25 @@ int main(int argc, char **argv) {
       controller.on_activate(lifecycle) != Callback::SUCCESS)
     return 23;
   values[0] = .03;
-  values[8] = 1.;
+  values[11] = 1.;
   if (!trigger(start_buttons) || tick() != Result::OK || rate != 0.)
     return 23;
-  values[8] = 0.;
-  values[9] = 1.;
+  values[11] = 0.;
   for (int i = 0; i < 50; ++i)
     if (tick() != Result::OK || rate != 0.)
       return 23;
   values[8] = 1.;
+  if (tick() != Result::OK || tick() != Result::OK || rate != 0.)
+    return 23;
+  values[11] = 1.;
   if (tick() != Result::OK || tick() != Result::OK || rate >= 0.)
     return 23;
-  values[8] = 2.;
+  const double negative_rate = rate;
+  if (node->set_parameter(rclcpp::Parameter("button_torque_gain", NAN)).successful ||
+      !node->set_parameter(rclcpp::Parameter("button_torque_gain", -1.)).successful ||
+      tick() != Result::OK || rate <= negative_rate)
+    return 23;
+  values[11] = 2.;
   if (tick() != Result::ERROR || rate != 0.)
     return 23;
   controller.on_deactivate(lifecycle);
