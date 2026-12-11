@@ -1,4 +1,5 @@
 #include "riser_inverted_pendulum/inverted_pendulum_logic.hpp"
+#include <string_view>
 
 int main() {
   using namespace riser_inverted_pendulum_controller;
@@ -260,19 +261,50 @@ int main() {
       return 22;
     previous = result.velocity_command;
   }
+  const auto trace = [&](std::string_view field) {
+    double result = logic::Unavailable;
+    buttons.for_each_introspection_value(
+        [&](const char *name, const double *value) {
+          if (field == name)
+            result = *value;
+        });
+    return result;
+  };
   // Both pulses are still playing at full angular gain.
   for (const double gain : {-1., 2., 0.}) {
     settings.button_torque_gain = gain;
     buttons.apply(settings, 1.);
     const auto result = buttons.update(inputs, 7., .001);
     if (result.error ||
-        std::abs(result.velocity_command - previous - gain * 6. * step) > 1e-12)
+        std::abs(result.velocity_command - previous - gain * 6. * step) > 1e-12 ||
+        trace("button_csv_torque_nm") != 6. ||
+        trace("button_scaled_torque_nm") != gain * 6.)
       return 22;
     previous = result.velocity_command;
   }
+  // Start with empty prediction history to check soft-limit attenuation.
+  buttons.deactivate();
+  settings.button_torque_gain = 2.;
+  buttons.apply(settings, 1.);
+  if (buttons.activate() || !buttons.set_state(logic::BUTTONS))
+    return 22;
+  inputs.angle.position = .13;
+  inputs.buttons[3] = false;
+  if (buttons.update(inputs, 7., .001).error ||
+      buttons.update(inputs, 7., .001).error)
+    return 22;
+  inputs.buttons[3] = true;
+  const auto attenuated = buttons.update(inputs, 7., .001);
+  const double applied = 6. * (1. - .01 / .0174);
+  if (attenuated.error || trace("button_csv_torque_nm") != 3. ||
+      trace("button_scaled_torque_nm") != 6. ||
+      !(std::abs(trace("button_applied_torque_nm") - applied) < 1e-12) ||
+      !(std::abs(trace("net_torque_nm") - applied) < 1e-12))
+    return 22;
   inputs.buttons[3].reset();
   const auto invalid_button = buttons.update(inputs, 7., .001);
-  if (!invalid_button.error || invalid_button.velocity_command != 0.)
+  if (!invalid_button.error || invalid_button.velocity_command != 0. ||
+      !std::isnan(trace("button_applied_torque_nm")))
     return 22;
 
   settings.button_torque_gain = 1.;

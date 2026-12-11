@@ -326,6 +326,13 @@ InvertedPendulumController::on_configure(const rclcpp_lifecycle::State &) {
                                          : std::vector<double>{},
         cooldown);
     logic_.apply(settings, model_rate_);
+    // Controller manager samples these doubles after synchronous updates.
+    if (!is_async()) {
+      logic_.for_each_introspection_value(
+          [this](const char *name, const double *value) {
+            REGISTER_ROS2_CONTROL_INTROSPECTION(name, value)
+          });
+    }
     RCLCPP_INFO(node->get_logger(), "%s velocity cap %.6f rad/s",
                 joint_name_.c_str(), logic_.configuration().max_rate_rad_s);
   } catch (const std::exception &error) {
@@ -446,6 +453,11 @@ InvertedPendulumController::on_deactivate(const rclcpp_lifecycle::State &) {
 Callback
 InvertedPendulumController::on_cleanup(const rclcpp_lifecycle::State &) {
   reset();
+  if (!is_async()) {
+    logic_.for_each_introspection_value([this](const char *name, const double *) {
+      stats_registrations_.remove(get_name() + "." + name);
+    });
+  }
   return Callback::SUCCESS;
 }
 
@@ -523,6 +535,7 @@ Result InvertedPendulumController::update(const rclcpp::Time &time,
   // translate from state interfaces to well-packed logical structs.
   logic::Inputs inputs;
   if (!read_inputs(inputs)) {
+    logic_.clear_introspection();
     send_command(0.);
     return Result::ERROR;
   }

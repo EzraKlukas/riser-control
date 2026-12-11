@@ -288,6 +288,24 @@ public:
 
   const Configuration &configuration() const { return configuration_; }
 
+  template <class Visit>
+  void for_each_introspection_value(Visit &&visit) const {
+    visit("button_csv_torque_nm", &introspection_.button_csv_torque_nm);
+    visit("button_scaled_torque_nm", &introspection_.button_scaled_torque_nm);
+    visit("button_applied_torque_nm", &introspection_.button_applied_torque_nm);
+    visit("input_torque_nm", &introspection_.input_torque_nm);
+    visit("user_torque_nm", &introspection_.user_torque_nm);
+    visit("soft_limit_restoring_torque_nm",
+          &introspection_.soft_limit_restoring_torque_nm);
+    visit("soft_limit_damping_torque_nm",
+          &introspection_.soft_limit_damping_torque_nm);
+    visit("gravity_torque_nm", &introspection_.gravity_torque_nm);
+    visit("viscous_torque_nm", &introspection_.viscous_torque_nm);
+    visit("net_torque_nm", &introspection_.net_torque_nm);
+  }
+
+  void clear_introspection() { introspection_ = {}; }
+
   PendulumState requested_state() const { return requested_state_.load(); }
   bool returning_home() const { return is_returning(requested_state()); }
 
@@ -295,6 +313,7 @@ public:
     requested_state_.store(INACTIVE);
     active_ = false;
     velocity_history_ = {};
+    clear_introspection();
   }
 
   UpdateResult update(const Inputs &inputs, double time_s, double period_s) {
@@ -303,6 +322,7 @@ public:
 
   UpdateResult update(const Inputs &inputs, double time_s, double period_s,
                       PendulumState requested) {
+    clear_introspection();
     UpdateResult result;
     if (!active_ || !inputs.ankle_wrench.valid ||
         !std::isfinite(inputs.ankle_wrench.T_x) ||
@@ -371,12 +391,14 @@ public:
         constexpr double full_gain_angle_rad = 0.07;
         const double angle_gain =
             std::min(std::abs(theta) / full_gain_angle_rad, 1.);
-        tau_x = button_.torque_contribution(*button) *
-                (c.button_torque_gain * angle_gain);
+        const double csv_torque = button_.torque_contribution(*button);
+        tau_x = csv_torque * (c.button_torque_gain * angle_gain);
         if (!std::isfinite(tau_x)) {
           result.error = "Button torque is nonfinite";
           return result;
         }
+        introspection_.button_csv_torque_nm = csv_torque;
+        introspection_.button_scaled_torque_nm = tau_x;
       } else if (const auto torque = delayed_torque(c.torque_delay_ms)) {
         tau_x = *torque;
       } else {
@@ -384,10 +406,11 @@ public:
         break;
       }
 
+      introspection_.input_torque_nm = tau_x;
+
       // Signed angular displacement beyond the permitted range.
       const double theta_b = std::clamp(theta, c.lower_pendulum_angle_rad,
                                         c.upper_pendulum_angle_rad);
-
       const double excess = theta - theta_b;
       const double alpha =
           std::clamp(std::abs(excess) / soft_limit_width, 0.0, 1.0);
@@ -406,6 +429,10 @@ public:
           torque_transition_gain *
           (excess * tau_x > 0.0 ? (1.0 - alpha) * tau_x : tau_x);
 
+      introspection_.user_torque_nm = torque_user;
+      if (button_mode)
+        introspection_.button_applied_torque_nm = torque_user;
+
       const double torque_damping = -damping_gain * c.inertia * omega;
 
       const double gravity_gain = 0.971 * c.mass * c.gravity * c.com_height;
@@ -413,6 +440,8 @@ public:
       const double torque_out =
           torque_user + alpha * (torque_restoring + torque_damping);
 
+      introspection_.soft_limit_restoring_torque_nm = alpha * torque_restoring;
+      introspection_.soft_limit_damping_torque_nm = alpha * torque_damping;
       double cosine_offset = 0.;
       const double distance_from_center = theta - c.cosine_stability_center_rad;
       if (state_ == COSINE_STABILITY &&
@@ -424,10 +453,13 @@ public:
       }
 
       const double viscosity = (theta != theta_b) ? 0 : c.viscosity;
-      const double acceleration_rad_s2 =
-          (gravity_gain * (theta - cosine_offset) - viscosity * omega +
-           torque_out) /
-          c.inertia;
+      const double gravity_torque = gravity_gain * (theta - cosine_offset);
+      const double viscous_resistance = viscosity * omega;
+      const double net_torque = gravity_torque - viscous_resistance + torque_out;
+      introspection_.gravity_torque_nm = gravity_torque;
+      introspection_.viscous_torque_nm = -viscous_resistance;
+      introspection_.net_torque_nm = net_torque;
+      const double acceleration_rad_s2 = net_torque / c.inertia;
       const double max_acceleration = c.max_acceleration_rad_s2;
       const double limited_acceleration =
           std::clamp(acceleration_rad_s2, -max_acceleration, max_acceleration);
@@ -466,6 +498,19 @@ public:
   }
 
 private:
+  struct Introspection {
+    double button_csv_torque_nm = Unavailable;
+    double button_scaled_torque_nm = Unavailable;
+    double button_applied_torque_nm = Unavailable;
+    double input_torque_nm = Unavailable;
+    double user_torque_nm = Unavailable;
+    double soft_limit_restoring_torque_nm = Unavailable;
+    double soft_limit_damping_torque_nm = Unavailable;
+    double gravity_torque_nm = Unavailable;
+    double viscous_torque_nm = Unavailable;
+    double net_torque_nm = Unavailable;
+  } introspection_;
+
   static bool is_balancing(PendulumState state) {
     return state == PENDULUM_ACTIVE || state == COSINE_STABILITY ||
            state == BUTTONS;
