@@ -1,4 +1,5 @@
 #include "riser_inverted_pendulum/inverted_pendulum_logic.hpp"
+#include <string_view>
 
 int main() {
   using namespace riser_inverted_pendulum_controller;
@@ -251,9 +252,26 @@ int main() {
       return 22;
     previous = result.velocity_command;
   }
+  const auto trace = [&](std::string_view field) {
+    double result = logic::Unavailable;
+    buttons.for_each_introspection_value([&](const char *name, const double *value) {
+      if (field == name)
+        result = *value;
+    });
+    return result;
+  };
+  inputs.angle.position = .13;
+  const auto attenuated = buttons.update(inputs, 7., .001);
+  const double applied = 6. * (1. - .01 / .0174);
+  if (attenuated.error || trace("button_csv_torque_nm") != 6. ||
+      trace("button_scaled_torque_nm") != 6. ||
+      !(std::abs(trace("button_applied_torque_nm") - applied) < 1e-12) ||
+      !(std::abs(trace("net_torque_nm") - applied) < 1e-12))
+    return 24;
   inputs.buttons[0].reset();
   const auto invalid_button = buttons.update(inputs, 7., .001);
-  if (!invalid_button.error || invalid_button.velocity_command != 0.)
+  if (!invalid_button.error || invalid_button.velocity_command != 0. ||
+      !std::isnan(trace("button_applied_torque_nm")))
     return 22;
 
   logic::InvertedPendulumLogic switchable;

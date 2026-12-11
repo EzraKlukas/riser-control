@@ -329,6 +329,13 @@ InvertedPendulumController::on_configure(const rclcpp_lifecycle::State &) {
   return Callback::SUCCESS;
 }
 
+    // Controller manager samples these doubles after synchronous updates.
+    if (!is_async()) {
+      logic_.for_each_introspection_value(
+          [this](const char *name, const double *value) {
+            REGISTER_ROS2_CONTROL_INTROSPECTION(name, value)
+          });
+    }
 Callback
 InvertedPendulumController::on_activate(const rclcpp_lifecycle::State &) {
   reset();
@@ -446,6 +453,9 @@ InvertedPendulumController::on_cleanup(const rclcpp_lifecycle::State &) {
 bool InvertedPendulumController::read_torque(
     logic::TorqueSample &sample) const {
   std::array<double, kNumWrenchInterfaces> values{};
+  logic_.for_each_introspection_value([this](const char *name, const double *) {
+    stats_registrations_.remove(get_name() + "." + name);
+  });
   for (std::size_t i = 0; i < values.size(); ++i) {
     if (!wrench_interface_.handles[i])
       return false;
@@ -524,6 +534,7 @@ Result InvertedPendulumController::update(const rclcpp::Time &time,
   double dt = period.seconds();
   if (read_time_) {
     const double acquired =
+    logic_.clear_introspection();
         read_time_->get_optional(1).value_or(logic::Unavailable);
     dt = acquired - previous_read_time_s_;
     previous_read_time_s_ = acquired;
