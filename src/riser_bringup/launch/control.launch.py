@@ -104,6 +104,7 @@ def setup(context):
                 pendulum["inverted_pendulum"]["ros__parameters"]
             )
         balance = config.setdefault("inverted_pendulum", {}).setdefault("ros__parameters", {})
+        balance.setdefault("feed_forward", True)
         pendulum_mode = LaunchConfiguration("pendulum_mode").perform(context)
         if pendulum_mode:
             balance["mode"] = pendulum_mode

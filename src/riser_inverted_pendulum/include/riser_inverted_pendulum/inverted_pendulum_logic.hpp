@@ -103,6 +103,7 @@ struct Parameters {
   double cosine_stability_half_width_rad = 0.01;
   double cosine_stability_strength_rad = 0.;
   bool is_male = true; // for gender-based constants.
+  bool feed_forward = false;
   // to add and implement later: inertia gain, footplate scaling, backboard
   // scaling, ml scaling, b scaling, halt-based params, ankle width,
   // stance width, soft upper and lower limits, load stiffness gain
@@ -124,6 +125,7 @@ struct Configuration {
   double cosine_stability_center_rad = 0.;
   double cosine_stability_half_width_rad = 0.01;
   double cosine_stability_strength_rad = 0.;
+  bool feed_forward = false;
 
   bool ml = true;
   bool ap = true;
@@ -185,6 +187,7 @@ public:
     next.cosine_stability_center_rad = p.cosine_stability_center_rad;
     next.cosine_stability_half_width_rad = p.cosine_stability_half_width_rad;
     next.cosine_stability_strength_rad = p.cosine_stability_strength_rad;
+    next.feed_forward = p.feed_forward;
     next.com_height = (p.is_male ? 0.56 : 0.54) * p.height;
     next.inertia = (p.is_male ? 0.35 : 0.33) * p.mass * (p.height * p.height);
     if (!std::isfinite(next.inertia) || next.inertia <= 0.)
@@ -269,22 +272,26 @@ public:
     constexpr double soft_limit_width = 0.0174; // rad (~1 deg)
     constexpr double damping_gain = 15.0;       // 1/s
     constexpr double pi = 3.14159265358979232846;
-    const double theta =
-        feed_forward_ ? position_command_rad_ + 0.001 * rate_command_rad_s_
-                      : inputs.angle.position;
-    const double omega =
-        feed_forward_ ? rate_command_rad_s_ : inputs.angle.velocity;
-
-    if (feed_forward_) {
-      position_command_rad_ += 0.001 * rate_command_rad_s_;
-    }
-
     store_torque(inputs.ankle_wrench, inputs.ankle_torque_projection);
-
     if (inputs.separation_limit && is_balancing(requested)) {
       set_state(RETURN_TO_NEUTRAL);
       requested = RETURN_TO_NEUTRAL;
     }
+
+    // Switch before leaving HOLDING and seed from the latest measured state.
+    if (state_ == HOLDING) {
+      feed_forward_ = c.feed_forward;
+      position_command_rad_ = inputs.angle.position;
+      if (feed_forward_ && is_balancing(requested))
+        rate_command_rad_s_ = inputs.angle.velocity;
+    } else if (feed_forward_) {
+      position_command_rad_ += period_s * rate_command_rad_s_;
+    }
+    const double theta =
+        feed_forward_ ? position_command_rad_ : inputs.angle.position;
+    const double omega =
+        feed_forward_ ? rate_command_rad_s_ : inputs.angle.velocity;
+
     if (state_ != requested) {
       if (requested == BUTTONS)
         for (auto &button : buttons_)
@@ -320,10 +327,11 @@ public:
       }
 
       // Signed angular displacement beyond the permitted range.
-      const double theta_b = std::clamp(theta, c.lower_pendulum_angle_rad,
-                                        c.upper_pendulum_angle_rad);
+      const double theta_b =
+          std::clamp(inputs.angle.position, c.lower_pendulum_angle_rad,
+                     c.upper_pendulum_angle_rad);
 
-      const double excess = theta - theta_b;
+      const double excess = inputs.angle.position - theta_b;
       const double alpha =
           std::clamp(std::abs(excess) / soft_limit_width, 0.0, 1.0);
 
@@ -341,11 +349,11 @@ public:
           torque_transition_gain *
           (excess * tau_x > 0.0 ? (1.0 - alpha) * tau_x : tau_x);
 
-      const double torque_damping = -damping_gain * c.inertia * omega;
-      // excess * omega > 0.0 ? -damping_gain * c.inertia * omega : 0.0;
+      const double torque_damping =
+          -damping_gain * c.inertia * inputs.angle.velocity;
 
       const double gravity_gain = 0.971 * c.mass * c.gravity * c.com_height;
-      const double torque_restoring = -gravity_gain * theta;
+      const double torque_restoring = -gravity_gain * inputs.angle.position;
       const double torque_out =
           torque_user + alpha * (torque_restoring + torque_damping);
 
@@ -359,7 +367,8 @@ public:
             c.cosine_stability_strength_rad * (1. + std::cos(phase));
       }
 
-      const double viscosity = (theta != theta_b) ? 0 : c.viscosity;
+      const double viscosity =
+          (inputs.angle.position != theta_b) ? 0 : c.viscosity;
       const double acceleration_rad_s2 =
           (gravity_gain * (theta - cosine_offset) - viscosity * omega +
            torque_out) /
@@ -381,19 +390,20 @@ public:
     }
     case INACTIVE:
     case HOLDING:
-      position_command_rad_ = inputs.angle.position;
       rate_command_rad_s_ = 0.;
       break;
     case RETURN_TO_HOME:
     case RETURN_TO_NEUTRAL:
-      return_to_position(theta, omega, period_s);
+      return_to_position(inputs.angle.position, inputs.angle.velocity, period_s);
       break;
     }
 
     if ((rate_command_rad_s_ < 0 &&
-         (inputs.reverse_limit || theta <= c.hard_lower_angle_rad)) ||
+         (inputs.reverse_limit ||
+          inputs.angle.position <= c.hard_lower_angle_rad)) ||
         (rate_command_rad_s_ > 0 &&
-         (inputs.forward_limit || theta >= c.hard_upper_angle_rad)))
+         (inputs.forward_limit ||
+          inputs.angle.position >= c.hard_upper_angle_rad)))
       rate_command_rad_s_ = 0;
     result.velocity_command = rate_command_rad_s_;
     return result;

@@ -29,7 +29,8 @@ const std::vector<std::string> ModelParameters{
     "cosine_stability_center_rad",
     "cosine_stability_half_width_rad",
     "cosine_stability_strength_rad",
-    "max_acceleration_rad_s2"};
+    "max_acceleration_rad_s2",
+    "feed_forward"};
 
 logic::Parameters
 model_parameters(const std::vector<rclcpp::Parameter> &current,
@@ -60,6 +61,7 @@ model_parameters(const std::vector<rclcpp::Parameter> &current,
   parameters.cosine_stability_half_width_rad = values[14].as_double();
   parameters.cosine_stability_strength_rad = values[15].as_double();
   parameters.max_acceleration_rad_s2 = values[16].as_double();
+  parameters.feed_forward = values[17].as_bool();
   return parameters;
 }
 
@@ -173,6 +175,7 @@ Callback InvertedPendulumController::on_init() {
     auto_declare("is_male", defaults.is_male);
     auto_declare("hard_lower_angle_rad", defaults.hard_lower_angle_rad);
     auto_declare("hard_upper_angle_rad", defaults.hard_upper_angle_rad);
+    auto_declare("feed_forward", defaults.feed_forward);
     validate_parameters_ = get_node()->add_on_set_parameters_callback(
         [this](const std::vector<rclcpp::Parameter> &parameters) {
           rcl_interfaces::msg::SetParametersResult result;
@@ -187,6 +190,18 @@ Callback InvertedPendulumController::on_init() {
             if (name == "home_position_rad" && logic_.returning_home()) {
               result.reason = "Home position cannot change during a return";
               return result;
+            }
+            if (name == "feed_forward") {
+              if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_BOOL) {
+                result.reason = "feed_forward must be a boolean";
+                return result;
+              }
+              if (logic_.requested_state() != logic::HOLDING &&
+                  parameter.as_bool() !=
+                      get_node()->get_parameter(name).as_bool()) {
+                result.reason = "Feed-forward mode can only change while holding";
+                return result;
+              }
             }
             // parameters controlling which interfaces we're controlling will
             // require deactivation and reconfiguration.

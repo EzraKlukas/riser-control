@@ -1,3 +1,19 @@
+# Feed-forward mode
+
+`feed_forward` is a boolean ROS parameter. Gazebo bringup defaults to
+`true`, and the controller defaults to `false`. Change it in either
+direction while the active controller is holding, for example after a
+return to home completes.
+
+```sh
+ros2 param set /inverted_pendulum feed_forward true
+```
+
+Feed-forward seeds the model from measured joint position and velocity
+when balance starts from hold. The pendulum dynamics then use the
+integrated model angle and commanded rate. Angular limits and
+return-to-home use measured joint state.
+
 # Button torque perturbations
 
 Set `button_1_csv_path` and `button_2_csv_path` on `inverted_pendulum` before

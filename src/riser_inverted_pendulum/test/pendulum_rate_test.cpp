@@ -250,4 +250,64 @@ int main() {
       return 22;
     previous = result.velocity_command;
   }
+
+  logic::InvertedPendulumLogic switchable;
+  logic::Parameters switch_parameters;
+  switch_parameters.gravity = 0.;
+  switch_parameters.time_torque_damping_s = 0.;
+  if (logic::InvertedPendulumLogic::prepare(switch_parameters, settings))
+    return 23;
+  settings.viscosity = settings.inertia;
+  switchable.apply(settings, switch_parameters.max_rate_rad_s);
+  if (switchable.activate() || !switchable.set_state(logic::PENDULUM_ACTIVE))
+    return 23;
+
+  inputs = {};
+  inputs.ankle_wrench = {0., 0., 8., true};
+  const auto tick = [&](double expected_rate, double period_s = .001) {
+    const auto result = switchable.update(inputs, 8., period_s);
+    return !result.error &&
+           std::abs(result.velocity_command - expected_rate) < 1e-12;
+  };
+  if (!tick(0.))
+    return 23;
+  settings.feed_forward = true;
+  switchable.apply(settings, switch_parameters.max_rate_rad_s);
+  inputs.angle.velocity = .02;
+  if (!tick(-.00002)) // Still using measured velocity during balance.
+    return 23;
+
+  inputs.angle.velocity = 0.;
+  if (!switchable.set_state(logic::RETURN_TO_HOME) || !tick(0.) ||
+      !switchable.set_state(logic::PENDULUM_ACTIVE))
+    return 23;
+  settings.gravity = 9.81;
+  switchable.apply(settings, switch_parameters.max_rate_rad_s);
+  const double gravity_acceleration =
+      .971 * settings.mass * settings.gravity * settings.com_height / settings.inertia;
+  inputs.angle = {.005, .02};
+  const double seeded_rate = .02 + .001 * (gravity_acceleration * .005 - .02);
+  if (!tick(seeded_rate))
+    return 23;
+
+  settings.feed_forward = false;
+  switchable.apply(settings, switch_parameters.max_rate_rad_s);
+  inputs.angle = {-.01, -.02};
+  const double model_position = .005 + .002 * seeded_rate;
+  const double model_rate =
+      seeded_rate + .002 * (gravity_acceleration * model_position - seeded_rate);
+  if (!tick(model_rate, .002))
+    return 23;
+  settings.gravity = 0.;
+  switchable.apply(settings, switch_parameters.max_rate_rad_s);
+  inputs.angle = {switch_parameters.hard_upper_angle_rad, 0.};
+  if (!tick(0.)) // The measured hard bound stops an outward model command.
+    return 23;
+  inputs.angle = {};
+  if (!switchable.set_state(logic::RETURN_TO_HOME) || !tick(0.) ||
+      !switchable.set_state(logic::PENDULUM_ACTIVE))
+    return 23;
+  inputs.angle.velocity = .02;
+  if (!tick(-.00002))
+    return 23;
 }

@@ -112,13 +112,20 @@ int main(int argc, char **argv) {
     return controller.update(rclcpp::Time(1001000000),
                              rclcpp::Duration::from_seconds(.001));
   };
+  const auto set_feed_forward = [&](bool enabled) {
+    return node->set_parameter(rclcpp::Parameter("feed_forward", enabled)).successful;
+  };
   if (trigger(start_cosine) ||
       controller.on_activate(lifecycle) != Callback::SUCCESS ||
       tick() != Result::OK || rate != 0.)
     return 19;
   values[5] = 0.;
+  if (!set_feed_forward(true) || !trigger(start) || set_feed_forward(false) ||
+      tick() != Result::OK || !trigger(recenter) || tick() != Result::OK ||
+      !set_feed_forward(false))
+    return 22;
   if (!trigger(start_cosine) || trigger(start_cosine) ||
-      tick() != Result::OK || rate != 0. ||
+      set_feed_forward(true) || tick() != Result::OK || rate != 0. ||
       node->set_parameter(rclcpp::Parameter("cosine_stability_center_rad", NAN))
           .successful ||
       node->set_parameter(rclcpp::Parameter("cosine_stability_half_width_rad", 0.))
