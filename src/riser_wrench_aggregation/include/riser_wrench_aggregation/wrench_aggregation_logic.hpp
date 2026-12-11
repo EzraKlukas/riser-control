@@ -219,22 +219,13 @@ public:
     return perturbation_.multisine_configured();
   }
 
-  const char *validate_inputs(const Inputs &inputs, double time_s) const {
-    if (!configured_)
-      return "Logic has not been configured";
-    if (!std::isfinite(time_s) || time_s < 0.)
-      return "Invalid read time";
-    if (!inputs.left.valid || !inputs.right.valid ||
-        !finite(inputs.left.wrench) || !finite(inputs.right.wrench))
-      return "Plate wrench is unavailable or nonfinite";
-    return nullptr;
-  }
-
   const char *activate() {
     if (!configured_)
       return "Logic has not been configured";
     // This read-only provider starts invalid. Sensor readiness and timestamp
     // checks belong in update(), which receives the actual control-loop time.
+    last_output_ = {};
+    invalid_plate_cycles_ = 0;
     active_ = true;
     return nullptr;
   }
@@ -270,8 +261,20 @@ public:
                       bool multisine_enabled = false, bool start_csv = false) {
     if (!active_)
       return invalid_update("Logic is inactive");
-    if (const auto *error = validate_inputs(inputs, read_time_s))
-      return invalid_update(error);
+    if (!inputs.left.valid || !inputs.right.valid ||
+        !finite(inputs.left.wrench) || !finite(inputs.right.wrench)) {
+      auto result = invalid_update("Plate wrench is unavailable or nonfinite");
+      // The controller can activate before EtherCAT has its first sample.
+      if (!last_output_.valid || ++invalid_plate_cycles_ <= MaxInvalidPlateCycles) {
+        // Keep the last wrench and its original acquisition timestamp.
+        result.output = last_output_;
+        result.error = nullptr;
+      }
+      return result;
+    }
+    invalid_plate_cycles_ = 0;
+    if (!std::isfinite(read_time_s) || read_time_s < 0.)
+      return invalid_update("Invalid read time");
     auto output = compute_wrench(inputs, read_time_s);
     if (!finite(output.wrench))
       return invalid_update("Aggregated wrench is nonfinite");
@@ -288,6 +291,7 @@ public:
       reset_perturbation();
       return {{}, "Final ankle wrench is nonfinite", capture};
     }
+    last_output_ = output;
     return {output, nullptr, capture};
   }
 
@@ -406,6 +410,9 @@ private:
     return output;
   }
 
+  static constexpr unsigned MaxInvalidPlateCycles = 5;
+  unsigned invalid_plate_cycles_ = 0;
+  WrenchSample last_output_;
   Configuration configuration_;
   TorquePerturbation perturbation_;
   double torque_x_before_nm_ = Unavailable;

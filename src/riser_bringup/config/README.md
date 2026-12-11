@@ -102,8 +102,12 @@ loads can still change as the platform moves.
 The combined wrench carries one `sample_time`, the time the backend read both
 plates. `read_time_interface` selects `RiserSystem/read_time` in Gazebo. An
 empty setting uses the controller callback time. Gazebo reports a missing or
-stale plate through its `valid` flag. Missing or nonfinite inputs yield NaN
-and `valid=0` at the ankle until the inputs recover.
+stale plate through its `valid` flag. At startup, the ankle publishes
+`valid=0` until the first valid sample arrives. It then holds the last
+valid wrench and its original timestamp for up to five consecutive
+updates with invalid plate data. The sixth publishes NaN with `valid=0`
+and deactivates the controller. A healthy plate sample resets the count.
+Tare and mass captures still abort on the first invalid sample.
 Updates use fixed storage without allocation, blocking I/O or logging; this does
 not guarantee scheduling latency or hard realtime execution.
 

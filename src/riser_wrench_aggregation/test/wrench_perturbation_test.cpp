@@ -36,7 +36,8 @@ int main() {
   CHECK(!logic.csv_playing());
 
   logic.update(inputs, 3., 0., false, true);
-  CHECK(!logic.update({}, 3.125).output.valid);
+  const auto held = logic.update({}, 3.125).output;
+  CHECK(held.valid && held.sample_time_s == 3. && held.wrench.torque[0] == 2.);
   CHECK(!logic.csv_playing());
   CHECK(std::isnan(logic.torque_x_before_perturbation()));
 

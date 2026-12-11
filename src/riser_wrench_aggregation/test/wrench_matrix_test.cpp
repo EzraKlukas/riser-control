@@ -127,6 +127,42 @@ int main(int argc, char **argv) {
       !node->set_parameter(rclcpp::Parameter("perturbation.csv_sample_period_s", .5)).successful ||
       tick() != Result::OK || torque_x() != 2. || !start_csv())
     return 10;
+  const auto sample_time = [&] { return outputs[6]->get_optional().value_or(NAN); };
+  const auto valid = [&] { return outputs[7]->get_optional().value_or(NAN); };
+  const auto miss_five = [&] {
+    const double previous_torque = torque_x();
+    const double previous_time = sample_time();
+    values.back() = 0.;
+    for (int cycle = 0; cycle < 5; ++cycle) {
+      stamp_ns += 1000000;
+      if (tick() != Result::OK || valid() != 1. ||
+          torque_x() != previous_torque || sample_time() != previous_time)
+        return false;
+    }
+    return true;
+  };
+  if (!miss_five())
+    return 11;
+  values.back() = 1.;
+  values[3] = 7.;
+  stamp_ns += 1000000;
+  if (tick() != Result::OK || valid() != 1. || torque_x() != 7. ||
+      sample_time() != rclcpp::Time(stamp_ns).seconds() || !miss_five())
+    return 12;
+  stamp_ns += 1000000;
+  if (tick() != Result::ERROR || valid() != 0. || !std::isnan(torque_x()))
+    return 13;
+  if (controller.on_deactivate(lifecycle) != Callback::SUCCESS ||
+      controller.on_activate(lifecycle) != Callback::SUCCESS)
+    return 14;
+  for (int cycle = 0; cycle < 6; ++cycle) {
+    stamp_ns += 1000000;
+    if (tick() != Result::OK || valid() != 0. || !std::isnan(torque_x()))
+      return 14;
+  }
+  values.back() = 1.;
+  if (tick() != Result::OK || valid() != 1. || torque_x() != 7.)
+    return 14;
   controller.on_deactivate(lifecycle);
   controller.release_interfaces();
   rclcpp::shutdown();

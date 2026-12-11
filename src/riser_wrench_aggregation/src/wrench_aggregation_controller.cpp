@@ -656,7 +656,7 @@ Return WrenchAggregationController::update_and_write_commands(
     capture_result_.store(result.capture);
   }
   capture_cycle();
-  return Return::OK;
+  return result.error ? Return::ERROR : Return::OK;
 }
 } // namespace riser_wrench_aggregation
 
