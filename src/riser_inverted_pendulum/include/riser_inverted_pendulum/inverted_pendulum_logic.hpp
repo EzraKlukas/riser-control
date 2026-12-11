@@ -385,11 +385,10 @@ public:
       }
 
       // Signed angular displacement beyond the permitted range.
-      const double theta_b =
-          std::clamp(inputs.angle.position, c.lower_pendulum_angle_rad,
-                     c.upper_pendulum_angle_rad);
+      const double theta_b = std::clamp(theta, c.lower_pendulum_angle_rad,
+                                        c.upper_pendulum_angle_rad);
 
-      const double excess = inputs.angle.position - theta_b;
+      const double excess = theta - theta_b;
       const double alpha =
           std::clamp(std::abs(excess) / soft_limit_width, 0.0, 1.0);
 
@@ -407,11 +406,10 @@ public:
           torque_transition_gain *
           (excess * tau_x > 0.0 ? (1.0 - alpha) * tau_x : tau_x);
 
-      const double torque_damping =
-          -damping_gain * c.inertia * inputs.angle.velocity;
+      const double torque_damping = -damping_gain * c.inertia * omega;
 
       const double gravity_gain = 0.971 * c.mass * c.gravity * c.com_height;
-      const double torque_restoring = -gravity_gain * inputs.angle.position;
+      const double torque_restoring = -gravity_gain * theta;
       const double torque_out =
           torque_user + alpha * (torque_restoring + torque_damping);
 
@@ -425,8 +423,7 @@ public:
             c.cosine_stability_strength_rad * (1. + std::cos(phase));
       }
 
-      const double viscosity =
-          (inputs.angle.position != theta_b) ? 0 : c.viscosity;
+      const double viscosity = (theta != theta_b) ? 0 : c.viscosity;
       const double acceleration_rad_s2 =
           (gravity_gain * (theta - cosine_offset) - viscosity * omega +
            torque_out) /
