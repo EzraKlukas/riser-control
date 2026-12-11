@@ -14,6 +14,8 @@ namespace riser_inverted_pendulum_controller::logic {
 
 inline constexpr double Unavailable = std::numeric_limits<double>::quiet_NaN();
 inline constexpr std::int64_t MaxTorqueDelayMs = 1000;
+inline constexpr std::size_t VelocityHistorySize = 7;
+inline constexpr double PredictionHorizonS = 0.007;
 inline constexpr std::size_t ButtonCount = 4;
 inline constexpr std::size_t TorqueButtonIndex = 3; // Digital input button 4.
 
@@ -82,6 +84,49 @@ struct Inputs {
   bool reverse_limit = false, forward_limit = false;
   bool separation_limit = false;
   double ankle_torque_projection = 1.;
+};
+
+struct VelocityHistory {
+  struct Sample {
+    double rate_rad_s = 0.;
+    double period_s = 0.; // Elapsed time since the preceding sample.
+  };
+
+  std::array<Sample, VelocityHistorySize> samples{};
+  std::size_t next = 0;
+  std::size_t count = 0;
+
+  void push(double rate_rad_s, double period_s) {
+    if (count && period_s == 0.) {
+      // Keep the latest command for this sample time without shortening the
+      // history.
+      samples[(next + samples.size() - 1) % samples.size()].rate_rad_s =
+          rate_rad_s;
+      return;
+    }
+    samples[next] = {rate_rad_s, period_s};
+    next = (next + 1) % samples.size();
+    count = std::min(count + 1, samples.size());
+  }
+
+  double average_rate_rad_s() const {
+    double sum = 0.;
+    for (const auto &sample : samples)
+      sum += sample.rate_rad_s;
+    return sum / samples.size();
+  }
+
+  double average_acceleration_rad_s2() const {
+    const auto oldest = (next + samples.size() - count) % samples.size();
+    const auto newest = (next + samples.size() - 1) % samples.size();
+    double elapsed_s = 0.;
+    for (std::size_t i = 1; i < count; ++i)
+      elapsed_s += samples[(oldest + i) % samples.size()].period_s;
+    return elapsed_s > 0.
+               ? (samples[newest].rate_rad_s - samples[oldest].rate_rad_s) /
+                     elapsed_s
+               : 0.;
+  }
 };
 
 struct UpdateResult {
@@ -249,6 +294,7 @@ public:
   void deactivate() {
     requested_state_.store(INACTIVE);
     active_ = false;
+    velocity_history_ = {};
   }
 
   UpdateResult update(const Inputs &inputs, double time_s, double period_s) {
@@ -287,10 +333,6 @@ public:
     } else if (feed_forward_) {
       position_command_rad_ += period_s * rate_command_rad_s_;
     }
-    const double theta =
-        feed_forward_ ? position_command_rad_ : inputs.angle.position;
-    const double omega =
-        feed_forward_ ? rate_command_rad_s_ : inputs.angle.velocity;
 
     if (state_ != requested) {
       if (requested == BUTTONS)
@@ -307,6 +349,16 @@ public:
     case BUTTONS:
     case COSINE_STABILITY:
     case PENDULUM_ACTIVE: {
+      double theta = position_command_rad_;
+      double omega = rate_command_rad_s_;
+      if (!feed_forward_) {
+        const double acceleration =
+            velocity_history_.average_acceleration_rad_s2();
+        theta = inputs.angle.position +
+                velocity_history_.average_rate_rad_s() * PredictionHorizonS +
+                0.5 * acceleration * PredictionHorizonS * PredictionHorizonS;
+        omega = inputs.angle.velocity + acceleration * PredictionHorizonS;
+      }
       const bool button_mode = state_ == BUTTONS;
       double tau_x = 0.;
       if (button_mode) {
@@ -412,6 +464,7 @@ public:
           inputs.angle.position >= c.hard_upper_angle_rad)))
       rate_command_rad_s_ = 0;
     result.velocity_command = rate_command_rad_s_;
+    velocity_history_.push(rate_command_rad_s_, period_s);
     return result;
   }
 
@@ -528,6 +581,7 @@ private:
   // One second at 1 kHz with room for faster reads and jitter.
   std::array<TimedTorque, 1028> torque_history_{};
   std::size_t torque_next_ = 0, torque_count_ = 0;
+  VelocityHistory velocity_history_;
   Configuration configuration_;
   Button button_;
   std::atomic<bool> button_configured_{false};

@@ -18,6 +18,7 @@ int main() {
   parameters.hard_upper_angle_rad = .19;
   if (logic::InvertedPendulumLogic::prepare(parameters, settings))
     return 1;
+  settings.gravity = 0.;
   model.apply(settings, test_rate_limit);
   if (model.activate())
     return 1;
@@ -40,6 +41,8 @@ int main() {
   if (model.update(inputs, 1.101, 0.001).velocity_command >= test_rate_limit)
     return 1;
 
+  settings.gravity = parameters.gravity;
+  model.apply(settings, test_rate_limit);
   model.deactivate();
   if (model.activate() || !model.set_state(logic::PENDULUM_ACTIVE))
     return 1;
@@ -196,6 +199,7 @@ int main() {
       .971 * settings.mass * settings.gravity * settings.com_height * .001 /
       settings.inertia;
   for (const double angle : {0., .005, .010, .015, .018}) {
+    cosine.deactivate();
     if (cosine.activate() || !cosine.set_state(logic::COSINE_STABILITY))
       return 8;
     inputs.angle.position = angle;
@@ -342,10 +346,62 @@ int main() {
   if (!tick(0.)) // The measured hard bound stops an outward model command.
     return 23;
   inputs.angle = {};
-  if (!switchable.set_state(logic::RETURN_TO_HOME) || !tick(0.) ||
-      !switchable.set_state(logic::PENDULUM_ACTIVE))
+  if (!switchable.set_state(logic::RETURN_TO_HOME) || !tick(0.))
+    return 23;
+  for (std::size_t i = 0; i < logic::VelocityHistorySize; ++i)
+    if (!tick(0.))
+      return 23;
+  if (!switchable.set_state(logic::PENDULUM_ACTIVE))
     return 23;
   inputs.angle.velocity = .02;
   if (!tick(-.00002))
     return 23;
+
+  logic::InvertedPendulumLogic prediction;
+  logic::Parameters prediction_parameters;
+  prediction_parameters.gravity = 0.;
+  prediction_parameters.time_torque_damping_s = 0.;
+  if (logic::InvertedPendulumLogic::prepare(prediction_parameters, settings))
+    return 24;
+  prediction.apply(settings, 1.);
+  if (prediction.activate() || !prediction.set_state(logic::PENDULUM_ACTIVE))
+    return 24;
+  inputs = {};
+  constexpr double commanded_acceleration = 2.;
+  inputs.ankle_wrench = {commanded_acceleration * settings.inertia, 9., true};
+  double rate_before_prediction = 0.;
+  // More than seven samples to wrap the buffer, with uneven elapsed times.
+  for (const double dt : {.001, .002, .001, .003, .001, .001, .002, 0., .001}) {
+    const auto sample = prediction.update(inputs, 9., dt);
+    if (sample.error)
+      return 24;
+    rate_before_prediction += commanded_acceleration * dt;
+    if (std::abs(sample.velocity_command - rate_before_prediction) > 1e-12)
+      return 24;
+  }
+  settings.viscosity = settings.inertia;
+  settings.gravity = 9.81;
+  prediction.apply(settings, 1.);
+  inputs.ankle_wrench.T_x = 0.;
+  const auto predicted = prediction.update(inputs, 9., .002);
+  const double average_rate =
+      (.006 + .008 + .014 + .016 + .018 + .022 + .024) / 7.;
+  const double predicted_angle =
+      average_rate * .007 + 0.5 * commanded_acceleration * .007 * .007;
+  const double gravity_acceleration_per_rad =
+      .971 * settings.mass * settings.gravity * settings.com_height /
+      settings.inertia;
+  const double expected_prediction = rate_before_prediction +
+      (gravity_acceleration_per_rad * predicted_angle -
+       commanded_acceleration * .007) * .002;
+  if (predicted.error ||
+      std::abs(predicted.velocity_command - expected_prediction) > 1e-12)
+    return 24;
+
+  prediction.deactivate();
+  if (prediction.activate() || !prediction.set_state(logic::PENDULUM_ACTIVE))
+    return 24;
+  const auto restarted = prediction.update(inputs, 10., .001);
+  if (restarted.error || restarted.velocity_command != 0.)
+    return 24;
 }

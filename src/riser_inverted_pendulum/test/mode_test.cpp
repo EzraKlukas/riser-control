@@ -148,7 +148,9 @@ int main(int argc, char **argv) {
       tick() != Result::OK || rate >= 0.)
     return 19;
   const double cosine_rate = rate;
-  if (!trigger(start) || tick() != Result::OK || rate != cosine_rate ||
+  if (!node->set_parameter(rclcpp::Parameter("gravity", 0.)).successful ||
+      !trigger(start) || tick() != Result::OK || rate != cosine_rate ||
+      !node->set_parameter(rclcpp::Parameter("gravity", 9.81)).successful ||
       !trigger(recenter) || trigger(start_cosine) || tick() != Result::OK ||
       rate != 0.)
     return 19;
@@ -186,8 +188,15 @@ int main(int argc, char **argv) {
     return 7;
   values[1] = 0.01;
   const double inertia = 0.35 * 75. * 1.8 * 1.8;
-  const double expected_rate = rate - 2. * values[1] * .001 / inertia;
-  if (!node->set_parameters_atomically({rclcpp::Parameter("gravity", 0.),
+  // Clear command history before checking each measured-state contribution.
+  const auto restart_balance = [&] {
+    return controller.on_deactivate(lifecycle) == Callback::SUCCESS &&
+           controller.on_activate(lifecycle) == Callback::SUCCESS &&
+           trigger(start);
+  };
+  const double expected_rate = -2. * values[1] * .001 / inertia;
+  if (!restart_balance() ||
+      !node->set_parameters_atomically({rclcpp::Parameter("gravity", 0.),
                                        rclcpp::Parameter("height", 1.8),
                                        rclcpp::Parameter("viscosity", 2.)}).successful ||
       tick() != Result::OK || std::abs(rate - expected_rate) > 1e-12)
@@ -195,8 +204,9 @@ int main(int argc, char **argv) {
 
   const double signed_torque =
       .971 * 75. * (-9.81) * (.56 * 1.8) * values[0] + 2. * values[1];
-  const double signed_rate = rate + signed_torque * .001 / inertia;
-  if (!node->set_parameters_atomically({rclcpp::Parameter("gravity", -9.81),
+  const double signed_rate = signed_torque * .001 / inertia;
+  if (!restart_balance() ||
+      !node->set_parameters_atomically({rclcpp::Parameter("gravity", -9.81),
                                        rclcpp::Parameter("viscosity", -2.)}).successful ||
       tick() != Result::OK || std::abs(rate - signed_rate) > 1e-12 ||
       node->set_parameter(rclcpp::Parameter("gravity", NAN)).successful ||

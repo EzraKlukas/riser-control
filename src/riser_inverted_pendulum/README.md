@@ -14,6 +14,10 @@ when balance starts from hold. The pendulum dynamics then use the
 integrated model angle and commanded rate. Angular limits and
 return-to-home use measured joint state.
 
+Closed-loop balance predicts 7 ms ahead using recent velocity commands.
+The acceleration estimate uses the elapsed update times between commands.
+Deactivation clears the prediction history.
+
 # Button torque perturbation
 
 The controller claims `digital_inputs/button_1` through
