@@ -2,7 +2,7 @@
 
 | File | Purpose |
 | --- | --- |
-| `axes.yaml` | Real EtherCAT drive identities, enabled axes, travel, speed, and separation limits. |
+| `axes.yaml` | EtherCAT drive identities, slave selection, scaling, travel, speed, and separation limits. |
 | `control_coordinates.json` | Public joint order, lateral mapping, operating limits, servo gains and physical-state publication rate. |
 | `controllers.yaml` | Controller types, interfaces, wrench geometry/transforms/gains and controller-manager update rate. |
 | `force_plate_wrench_calibration.yaml` | Factory calibration and transducer offsets for physical bridge signals; reference data, not a ROS parameter file. |
@@ -11,6 +11,74 @@
 
 Commands support position and velocity. State feedback exposes position, velocity
 and effort. Servo gains and limits are provisional simulation values.
+
+## EtherCAT selection and top axis
+
+The 2026-12-14 inventory on riserms found this ring order.
+
+| Position | Slave | ROS resource or selection |
+| --- | --- | --- |
+| 0–2 | KN04L-ECT | `bottom_motor`, `hip_motor`, `torso_motor` |
+| 3 | KN15H-ECT, product `0x0000000a`, serial `0x10040034` | `top_motor` |
+| 4 | EK1100 | Coupler, discovered automatically |
+| 5 | ELM3604-0002 | Left force plate, selected by `force_plates` |
+| 6 | ED3078 | `ed3078_6` |
+| 7 | ED4072 | `ed4072_7`, optional |
+| 8–9 | EL1124 | `el1124_8`, `el1124_9` |
+| 10 | EL2124 | `el2124_10`, optional |
+
+`top_motor` measures the backboard actuator carriage in metres.
+`backboard_pitch` and `foot_plate_pitch` report the respective calibrated angles
+in radians.
+
+Set `enabled`, `force_plates`, and the terminal position lists in `axes.yaml`, or pass an
+alternate file with `axes_file:=/path/to/axes.yaml`. The CLI overrides these
+settings with `enabled_axes:=bottom,hip,torso,top` (or `all`),
+`force_plates:=true|false`, and the terminal-specific overrides
+`el1124_positions:=8,9`, `ed3078_positions:=6`, `ed4072_positions:=7`,
+and `el2124_positions:=10`. Use `none` to omit that terminal type.
+Drive exclusions keep the matching physical slot out of the PDO configuration.
+Each selected EL1124 publishes `input_1`–`input_4` and `pdo_valid`. The setting
+`button_el1124_position` assigns the legacy `digital_inputs/button_1`–`button_4`
+alias when that terminal is selected.
+
+The ED3078 publishes `input_1`–`input_8` in the engineering units configured
+on the terminal, with `_status`, `_valid`, and terminal-level `pdo_valid`
+feedback. The ED4072 uses bipolar ±10 V and exposes `output_1_v` and
+`output_2_v` commands, sent setpoints, and channel status. The EL2124
+exposes `output_1`–`output_4` commands accepting 0 and 1, with sent setpoints.
+Both output modules start excluded. Verify the field wiring and the effect of
+a zero command before selecting either output module. When selected, they
+send zero in the commissioning-inhibited mode or on unclaimed channels. Output
+faults latch zero until hardware reactivation. Both use the process-data watchdog.
+[ED3078 input data](https://infosys.beckhoff.com/content/1031/ed307x/21544795147.html)
+[ED4072 configuration and watchdog](https://infosys.beckhoff.com/content/1033/ed407x/19718402187.html?id=8081389730928412213)
+
+Before running top with `commissioning_disabled:=0`, enter the installed
+motor's rated shaft torque under `axes.top.rated_torque_nm`. Verify
+`command_units_per_revolution` from the drive feedback and electronic gearing,
+`metres_per_revolution` from the mechanism, and the top axis's velocity,
+acceleration, per-jog travel, calibration speed, switch span, and calibration
+search budget. The current values are provisional. The forward and reverse
+torque feed-forward coefficients start at zero. Raw torque in per mille is
+available during inhibited checkout. Shaft torque in N·m requires the rating.
+
+For backboard angle control, verify `axes.top.encoder_to_cad_sign` against the
+actual carriage direction and confirm that the midpoint of travel gives a
+vertical backboard. The driver uses the same CAD neutral and nonlinear
+transmission as Gazebo. `axes.top.max_angular_velocity_rad_s` defaults to the
+model's 0.012 rad/s. Set `backboard_position_gain_s_inv` above zero only after
+commissioning the position loop. A zero gain leaves the velocity angle profile
+available.
+
+The EK1100 feeds the terminal electronics over E-bus. The EL1124 input
+circuits and EL2124 outputs need their 5 V field supply. `pdo_valid` verifies
+cyclic data exchange. Verify field power separately, including the
+supplies required by the analog terminals and transducers when
+commissioning their signals.
+[Beckhoff EK1100](https://www.beckhoff.com/en-ca/products/i-o/ethercat-terminals/ek-ec1xxx-bk1xx0-ethercat-coupler/ek1100.html)
+[EL1124 field power](https://infosys.beckhoff.com/content/1033/el10xx_el11xx/1633882891.html)
+[EL2124 field power](https://infosys.beckhoff.com/content/1033/el20xx_el2124/1636136843.html)
 
 ## Registering a controller
 

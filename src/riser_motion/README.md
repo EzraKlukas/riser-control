@@ -30,16 +30,17 @@ colcon build --packages-up-to riser_bringup --cmake-args -DRISER_WITH_IGH=ON \
 source install/setup.bash
 ```
 
-The repository [axes.yaml](../riser_bringup/config/axes.yaml) records the three
-G5 identities read on riserms. Bottom, hip, and torso are at positions 0–2,
-followed by EK1100 and ELM3604 at positions 3 and 4. Verify the motor ratings,
-travel limits, and `ml_max_separation_m` against the machine before powered tests.
+The [EtherCAT configuration](../riser_bringup/config/README.md#ethercat-selection-and-top-axis)
+records the four G5 identities read on riserms and the terminal selection.
+`top_motor` is the KN15H-ECT at position 3, followed by the EK1100 at 4.
+Verify the motor ratings, travel limits, and `ml_max_separation_m` before
+powered tests.
 Set participant geometry in
 [control_coordinates.json](../riser_bringup/config/control_coordinates.json).
 The launch uses both files by default. Start the drive checkout inhibited:
 
 ```bash
-ros2 launch riser_bringup ethercat.launch.py enabled_axes:=bottom,hip,torso \
+ros2 launch riser_bringup ethercat.launch.py enabled_axes:=all \
   force_plates:=false commissioning_disabled:=1
 ros2 run riser_motion g5_console --ssh-host riserms
 ```
@@ -63,13 +64,47 @@ operation is enabled.
 For a dry run on the live bus, launch with `commissioning_disabled:=1` and
 `load_motion_inactive:=true`. Run calibration and switch controllers as usual.
 The controller-facing motion and limit switches are virtual, using the switch
-spans in `axes.yaml`. The drives receive a zero controlword and zero velocity
-target. Drive diagnostics and ELM wrench feedback still come from hardware.
+spans in `axes.yaml`. The drives receive zero controlword, target velocity, and
+torque offset. Drive raw PDO feedback and ELM wrench feedback come from hardware.
+
+The live feedback is published on `/g5_plot/dynamic_joint_states`. Each drive
+exposes status, error, digital inputs, operating mode, actual position and
+velocity (`position_counts` and `velocity_counts_s`), and actual torque
+(`torque_raw`). The `controlword`, `target_velocity_counts_s`,
+`commanded_mode`, and `torque_offset_raw` state interfaces report the last
+successfully sent fields. Use `feedback_valid` to check the drive input
+sample. Verifying physical brake engagement requires a separate observation.
+The shared drive working counter becomes complete after the last selected
+drive reaches OP. Startup allows 10 seconds for the first drive plus 6 seconds
+per additional drive. The loss-of-feedback interlock applies from the first
+complete sample.
+
+The CSV command interfaces cover `velocity` (m/s), `controlword_request`,
+`mode_request`, and `torque_offset_nm`, in addition to the calibration
+interfaces. Request `6` to shut down or `15` to permit the driver's existing
+CiA 402 enable sequence. A shutdown request remains in force until a controller
+explicitly permits enabling again or the hardware is reactivated. Mode requests
+accept CSV (`9`). The torque override applies with a nonzero staged velocity
+outside calibration, within the configured rated torque. Other command values
+follow the existing fault and interlock handling.
 
 The console’s ordered shutdown releases active motor controllers and puts all
 supported G5 drives on the selected master into PREOP before releasing the
-master. Fault reset offers selected-drive and all-drive actions. Reset requires
-an idle master and disabled operation on the targeted drives.
+master. Use ordered shutdown while the ROS manager is running. Interrupting
+cyclic traffic while the G5s are in OP can latch alarm 83.3. Fault reset offers
+selected-drive and all-drive actions and requires an idle master with the
+targeted drives disabled.
+[Omron G5 communications synchronization alarm](https://files.omron.eu/downloads/latest/manual/en/i576_accurax_g5_servomotors_drives_with_ethercat_control_users_manual_en.pdf?v=1#page=718)
+
+For USB Sysmac tuning on another machine, omit the tuning drive from
+`enabled_axes` before launch. If ROS currently owns the drive, perform
+ordered shutdown and release the master before the USB session starts. Check
+`ethercat master` reports `Active: no`. Omron's G5 USB test operation requires
+EtherCAT communications to be released. Coordinate USB ownership explicitly
+with the tuning operator. If a drive
+loses feedback or unexpectedly drops operation enabled, the host fault latches.
+[Omron G5 user manual](https://www.omron.com.tw/data_pdf/mnu/i576-e1-08_r88m-k_r88d-kn_-ect.pdf?id=2644#page=479)
+[Sysmac Studio Drive Functions manual](https://assets.omron.eu/downloads/latest/manual/en/i589_sysmac_studio_-_drive_functions_operation_manual_en.pdf)
 
 On Jazzy, the console switches state-only controllers on the mock backend
 through the manager’s service thread. Motion switches use the cyclic path
@@ -86,7 +121,8 @@ Bit 5 of the capture’s `cycle/write_error_mask` marks this condition.
 1. In **System**, activate `calibration_controller` with the motion
    controllers inactive. Wait for `result.<axis>_motor.valid` on each enabled
    motor, then deactivate calibration. Hip and torso expect 560 mm between
-   switches and have a 600 mm search budget on hardware.
+   switches and have a 600 mm search budget on hardware. With `top` selected,
+   calibration also finds the top carriage midpoint and switch span.
 2. Tare the force plates and set a positive `mass` on `inverted_pendulum`
    when using a participant. See the [wrench configuration](../riser_bringup/config/README.md#tare-and-weigh).
 3. Click **Select pendulum**, then **Activate** in the controller lifecycle row.
@@ -100,6 +136,13 @@ parameter, **Configure**, then activate. The selected mode needs a command
 interface already exported by the hardware and valid calibration. Hard angle
 bounds are set in the startup file; the model parameters can be edited live
 within those bounds. Both `gravity` and `viscosity` accept finite signed values.
+
+Select `top_motor` and activate `top_profile` for bounded carriage jogs in
+metres. After calibration, switch to `backboard_pitch` and activate
+`backboard_profile` for angular jogs in radians. `backboard_position_profile`
+is available when `backboard_position_gain_s_inv` is positive. Only one
+controller can own top carriage motion at a time. An encoder discontinuity or
+lost feedback invalidates the angle reference and requires recalibration.
 
 Use **Home position (rad)** to set `home_position_rad` within the pendulum
 angle limits. The default is zero. Changing it while holding or balancing
