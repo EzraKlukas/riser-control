@@ -140,6 +140,20 @@ class RiserSystem final : public hardware_interface::SystemInterface {
       throw std::invalid_argument(key);
     return v;
   }
+  std::array<double, 4> torque_coefficients(const std::string &key) {
+    const auto parameter = info_.hardware_parameters.find(key);
+    if (parameter == info_.hardware_parameters.end())
+      return {};
+    std::istringstream input(parameter->second);
+    std::array<double, 4> coefficients{};
+    for (double &coefficient : coefficients)
+      if (!(input >> coefficient) || !std::isfinite(coefficient))
+        throw std::invalid_argument(key +
+                                    " must contain four finite coefficients");
+    if (!(input >> std::ws).eof())
+      throw std::invalid_argument(key + " must contain four finite coefficients");
+    return coefficients;
+  }
   uint32_t integer(const std::string &key) {
     const auto &s = info_.hardware_parameters.at(key);
     size_t end = 0;
@@ -791,6 +805,10 @@ public:
         const auto scale_key = a.name + "_units_per_m";
         a.position_scale = position_scale_;
         a.velocity_scale = velocity_scale_;
+        a.torque_angle_rel.fwd_coeff_ =
+            torque_coefficients(a.name + "_torque_angle_fwd_coef");
+        a.torque_angle_rel.rev_coeff_ =
+            torque_coefficients(a.name + "_torque_angle_rev_coef");
         if (info_.hardware_parameters.count(scale_key))
           a.position_scale = a.velocity_scale = number(scale_key);
         if (!valid_scale(a.position_scale) || !valid_scale(a.velocity_scale) ||
@@ -872,11 +890,10 @@ public:
       a.guard_.reset();
       a.stats_ = {};
       a.virtual_position = a.virtual_velocity = 0.;
-      if (has_ml_ && (&a == ml_.axes[0] || &a == ml_.axes[1])) {
-        a.calibrating = false;
-        a.calibration_midpoint = NAN;
-        a.calibration_half_travel = 0.;
-      }
+      a.torque_direction_ = 0;
+      a.calibrating = false;
+      a.calibration_midpoint = NAN;
+      a.calibration_half_travel = 0.;
       a.claimed_ = false;
     }
     bottom_claim_ = 0;
@@ -1082,7 +1099,8 @@ public:
       a.read(data_, io_ok, slave, domain, interval, dt, cycle_ns_,
              commissioning_disabled_, a.position_scale, a.velocity_scale,
              a.speed_limit);
-      if (has_ml_ && (&a == ml_.axes[0] || &a == ml_.axes[1]) &&
+      const bool footplate = has_pitch_ && a.name == "bottom_motor";
+      if (!footplate &&
           (!a.feedback_valid || a.guard_.fault() ||
            (std::isfinite(a.calibration_midpoint) &&
             std::abs(a.position_ - previous_position) >
@@ -1090,7 +1108,7 @@ public:
                     4 / a.position_scale))) {
         a.calibration_midpoint = NAN;
       }
-      if (has_pitch_ && a.name == "bottom_motor") {
+      if (footplate) {
         // A reset or wrap can change the encoder coordinate while the PDOs
         // still look healthy. Include room for adjacent PDO timing and counts.
         const double max_step =

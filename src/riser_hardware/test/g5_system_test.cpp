@@ -2,6 +2,7 @@
 // device.
 #include "../src/riser_system.cpp"
 #include <array>
+#include <cstring>
 #include <thread>
 #include <unordered_map>
 
@@ -62,7 +63,7 @@ int ecrt_slave_config_pdos(ec_slave_config_t *sc, unsigned,
       next += entry.bit_length / 8;
     }
   }
-  return next == sc->base + 26 && syncs[2].watchdog_mode == EC_WD_ENABLE ? 0
+  return next == sc->base + 28 && syncs[2].watchdog_mode == EC_WD_ENABLE ? 0
                                                                          : -1;
 }
 int ecrt_slave_config_reg_pdo_entry(ec_slave_config_t *sc, uint16_t index,
@@ -155,6 +156,12 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
              {"rated_torque_nm", "1.3"},
              {"calibration_switch_span_m", ".12"}})
       info.hardware_parameters[joint.name + "_" + kv.first] = kv.second;
+    if (i == 0)
+      info.hardware_parameters[joint.name + "_torque_angle_fwd_coef"] =
+          "0 0 0 0.13";
+    if (i == 1)
+      info.hardware_parameters[joint.name + "_torque_angle_rev_coef"] =
+          "0 0 0 -0.26";
   }
   hardware_interface::ComponentInfo pitch;
   pitch.name = "foot_plate_pitch";
@@ -232,10 +239,16 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
   hw.write(rclcpp::Time(0), period);
   for (unsigned i = 0; i < enabled; ++i) {
     auto &offset = slaves[i].offsets;
+    const auto torque_offset =
+        inhibited ? 0 : std::array{100, -200, 0, 0}[i];
+    uint16_t encoded_torque;
+    std::memcpy(&encoded_torque, domain.bytes.data() + offset.at(0x60b2),
+                sizeof(encoded_torque));
     if (EC_READ_U16(domain.bytes.data() + offset.at(0x6040)) !=
             (inhibited ? 0 : 15) ||
         EC_READ_S32(domain.bytes.data() + offset.at(0x60ff)) !=
-            (inhibited ? 0 : (i % 2 ? -500 : 500)))
+            (inhibited ? 0 : (i % 2 ? -500 : 500)) ||
+        EC_READ_S16(&encoded_torque) != torque_offset)
       return 6;
   }
   if (inhibited) {

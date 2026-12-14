@@ -1,5 +1,6 @@
 # Absolute bus positions and G5 serials read on riserms on 2026-12-03.
 # Verify rated torque against each installed motor nameplate before powered tests.
+# Torque coefficients are [x³, x², x, constant], from motor position in m to N·m.
 enabled: [bottom]
 # Set a verified positive separation limit to enable calibrated real ML.
 ml_max_separation_m: 0.1
@@ -17,6 +18,8 @@ axes:
     calibration_speed_m_s: 0.02
     calibration_switch_span_m: 0.154
     calibration_max_travel_m: 0.18
+    torque_angle_fwd_coef: [-57.6051, -5.4555, 1.5237, 0.4987]
+    torque_angle_rev_coef: [0., -6.5378, 1.1393, 0.1987]
   hip:
     position: 1
     alias: 0
@@ -29,6 +32,8 @@ axes:
     calibration_speed_m_s: 0.075
     calibration_switch_span_m: 0.56
     calibration_max_travel_m: 0.60
+    torque_angle_fwd_coef: [0., 0., 0., 0.]
+    torque_angle_rev_coef: [0., 0., 0., 0.]
   torso:
     position: 2
     alias: 0
@@ -41,6 +46,8 @@ axes:
     calibration_speed_m_s: 0.075
     calibration_switch_span_m: 0.56
     calibration_max_travel_m: 0.60
+    torque_angle_fwd_coef: [0., 0., 0., 0.]
+    torque_angle_rev_coef: [0., 0., 0., 0.]
   # Retain the named top axis for mock runs. It is absent from this real chain.
   top:
     position: 3
@@ -54,3 +61,5 @@ axes:
     calibration_speed_m_s: 0.075
     calibration_switch_span_m: 0.664
     calibration_max_travel_m: 0.70
+    torque_angle_fwd_coef: [0., 0., 0., 0.]
+    torque_angle_rev_coef: [0., 0., 0., 0.]

@@ -27,6 +27,25 @@ spans to place its virtual switches inside the mechanical stroke. The YAML
 stores linear motion limits and encoder travel per revolution per motor.
 The bottom entry specifies the footplate angle rate directly in rad/s.
 
+Each EtherCAT motor can set `torque_angle_fwd_coef` and
+`torque_angle_rev_coef` in `axes.yaml`. Lists are ordered by descending
+powers of the motor's reported linear position in metres and produce
+shaft torque in N·m. The bottom coefficients come from the stationary
+holds in the 2026-12-09 bottom-motor capture, using its position zero.
+Missing lists default to zero.
+
+The EtherCAT launch passes the coefficients as hardware parameters
+prefixed by the motor joint name, for example
+`bottom_motor_torque_angle_fwd_coef`. `RiserSystem::on_configure()`
+loads the two arrays into the axis's `torque_angle_rel`. In `G5Axis::stage()`
+the sign of the staged velocity selects the curve, and the offset is
+bounded to rated motor torque before writing 0x60B2. At zero velocity,
+including a travel-switch stop, the controller uses the most recent
+approach curve. With no prior direction, a single active switch selects
+its curve. During calibration or without a valid position reference,
+only the selected curve's constant term is used. Unclaimed, inhibited,
+faulted or shut-down axes receive zero offset.
+
 The controller package must separately export its C++ class with
 `PLUGINLIB_EXPORT_CLASS`, describe it in `plugins.xml`, call
 `pluginlib_export_plugin_description_file(controller_interface plugins.xml)` in

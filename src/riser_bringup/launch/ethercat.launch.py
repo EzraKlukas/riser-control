@@ -142,6 +142,14 @@ def setup(context):
         values[joint + "_max_velocity_m_s"] = str(axis_speed)
         values[joint + "_calibration_switch_span_m"] = str(switch_span)
         values[joint + "_units_per_m"] = str(MOTOR_ENCODER_COUNTS_PER_REV / metres_per_revolution)
+        for key in ("torque_angle_fwd_coef", "torque_angle_rev_coef"):
+            coefficients = axis.pop(key, [0.0] * 4)
+            if not isinstance(coefficients, list) or len(coefficients) != 4:
+                raise ValueError(f"{name}.{key} must contain four cubic coefficients")
+            coefficients = [float(coefficient) for coefficient in coefficients]
+            if not all(isfinite(coefficient) for coefficient in coefficients):
+                raise ValueError(f"{name}.{key} must contain finite coefficients")
+            values[f"{joint}_{key}"] = " ".join(map(str, coefficients))
         for key, value in axis.items():
             if backend == "real" and value is None:
                 raise ValueError(f"Missing commissioned {name} {key}")

@@ -1,7 +1,10 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cinttypes>
+#include <cmath>
+#include <cstring>
 #include <ecrt.h>
 #include <hardware_interface/handle.hpp>
 #include <rclcpp/logging.hpp>
@@ -17,10 +20,21 @@ struct G5Axis {
   double speed_limit = 0.;
   double position_scale = 0., velocity_scale = 0.;
   unsigned torque_offset{}, fault_offset{};
-  unsigned cw_ = 0, target_ = 0, mode_ = 0, dio_ = 0, sw_ = 0, pos_ = 0,
-           vel_ = 0, display_ = 0;
+  unsigned cw_ = 0, target_ = 0, mode_ = 0, torque_offset_cmd_ = 0, dio_ = 0,
+           sw_ = 0, pos_ = 0, vel_ = 0, display_ = 0;
   double position_ = NAN, velocity_ = NAN, command_ = NAN, ready_ = 0,
          reverse_limit_ = NAN, forward_limit_ = NAN;
+  struct TorqueAngleRelationship {
+    // Descending powers of the actuator position in metres. Output in N·m.
+    std::array<double, 4> fwd_coeff_{}, rev_coeff_{};
+    double torque_offset_nm(double position_m, bool forward) const {
+      const auto &c = forward ? fwd_coeff_ : rev_coeff_;
+      return ((c[0] * position_m + c[1]) * position_m + c[2]) * position_m +
+             c[3];
+    }
+  };
+  TorqueAngleRelationship torque_angle_rel{};
+  int torque_direction_ = 0;
   double calibration_midpoint = NAN, calibration_half_travel = 0;
   double virtual_half_travel = 0., virtual_position = 0., virtual_velocity = 0.;
   bool calibrating = false;
@@ -45,11 +59,11 @@ struct G5Axis {
   void configure_pdos(ec_domain_t *domain_, uint32_t cycle_ns, uint32_t shift) {
     // Custom CSV maps using the rotary ESI's variable mapping objects.
     ec_pdo_entry_info_t rx[] = {
-        {0x6040, 0, 16}, {0x60ff, 0, 32}, {0x6060, 0, 8}};
+        {0x6040, 0, 16}, {0x60ff, 0, 32}, {0x6060, 0, 8}, {0x60b2, 0, 16}};
     ec_pdo_entry_info_t tx[] = {
         {0x6041, 0, 16}, {0x6064, 0, 32}, {0x606c, 0, 32}, {0x6061, 0, 8},
         {0x60fd, 0, 32}, {0x6077, 0, 16}, {0x603f, 0, 16}};
-    ec_pdo_info_t pdos[] = {{0x1600, 3, rx}, {0x1a00, 7, tx}};
+    ec_pdo_info_t pdos[] = {{0x1600, 4, rx}, {0x1a00, 7, tx}};
     ec_sync_info_t syncs[] = {
         {0, EC_DIR_OUTPUT, 0, nullptr, EC_WD_DISABLE},
         {1, EC_DIR_INPUT, 0, nullptr, EC_WD_DISABLE},
@@ -68,6 +82,7 @@ struct G5Axis {
     reg(0x6077, torque_offset);
     reg(0x603f, fault_offset);
     reg(0x6040, cw_);
+    reg(0x60b2, torque_offset_cmd_);
     reg(0x60ff, target_);
     reg(0x6060, mode_);
     reg(0x60fd, dio_);
@@ -157,6 +172,14 @@ struct G5Axis {
     host_fault = guard_.reason();
   }
 
+  void write_torque_offset(uint8_t *data,
+                           int16_t torque_offset_permille) const {
+    // The packed PDO can place 0x60B2 at an odd byte offset.
+    uint16_t encoded;
+    EC_WRITE_S16(&encoded, torque_offset_permille);
+    std::memcpy(data + torque_offset_cmd_, &encoded, sizeof(encoded));
+  }
+
   void stage(uint8_t *data_, bool disabled, bool stopping, double speed_limit,
              double scale) {
     const double command = claimed_ ? command_ : 0.;
@@ -170,11 +193,11 @@ struct G5Axis {
         (command < 0 && reverse_limit_ != 0))
       limit_blocked = true;
     if (disabled) {
-      // The command only drives local feedback. Explicitly zero both drive
-      // PDOs.
+      // The command only drives local feedback.
       EC_WRITE_U16(data_ + cw_, 0);
       EC_WRITE_S32(data_ + target_, 0);
       EC_WRITE_S8(data_ + mode_, 9);
+      write_torque_offset(data_, 0);
       virtual_velocity =
           !stopping && ready_ == 2 && !limit_blocked && !guard_.fault()
               ? std::llround(command * scale) / scale
@@ -187,9 +210,35 @@ struct G5Axis {
         enabled && ready_ == 2 && !limit_blocked
             ? static_cast<int32_t>(std::llround(command * scale))
             : 0;
+    const bool torque_enabled =
+        claimed_ && enabled && ready_ == 2 && feedback_valid == 1.;
+    if (torque_enabled) {
+      if (target != 0)
+        torque_direction_ = target > 0 ? 1 : -1;
+      // With no approach history, a single asserted switch gives the direction.
+      else if (torque_direction_ == 0)
+        torque_direction_ = (forward_limit_ == 1.) - (reverse_limit_ == 1.);
+    }
+
+    int16_t torque_offset_permille = 0;
+    if (torque_enabled && torque_direction_ != 0) {
+      const bool position_known =
+          !calibrating && std::isfinite(calibration_midpoint) &&
+          valid_scale(calibration_half_travel) && std::isfinite(position_);
+      const double offset_nm = torque_angle_rel.torque_offset_nm(
+          position_known ? position_ : 0., torque_direction_ > 0);
+      if (std::isfinite(offset_nm)) {
+        // Bound feed-forward to rated torque before encoding signed 0x60B2.
+        const double rated_fraction =
+            std::clamp(offset_nm / rated_torque, -1., 1.);
+        torque_offset_permille =
+            static_cast<int16_t>(std::lround(1000. * rated_fraction));
+      }
+    }
     EC_WRITE_U16(data_ + cw_, word);
     EC_WRITE_S32(data_ + target_, target);
     EC_WRITE_S8(data_ + mode_, 9);
+    write_torque_offset(data_, torque_offset_permille);
   }
   template <class Binding> void export_states(std::vector<Binding> &result) {
     result.emplace_back(name, "position", &position_);

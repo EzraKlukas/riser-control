@@ -391,7 +391,9 @@ int main() {
 
   logic::InvertedPendulumLogic prediction;
   logic::Parameters prediction_parameters;
+  constexpr double commanded_acceleration = 2.;
   prediction_parameters.gravity = 0.;
+  prediction_parameters.max_acceleration_rad_s2 = commanded_acceleration;
   prediction_parameters.time_torque_damping_s = 0.;
   if (logic::InvertedPendulumLogic::prepare(prediction_parameters, settings))
     return 24;
@@ -399,7 +401,6 @@ int main() {
   if (prediction.activate() || !prediction.set_state(logic::PENDULUM_ACTIVE))
     return 24;
   inputs = {};
-  constexpr double commanded_acceleration = 2.;
   inputs.ankle_wrench = {commanded_acceleration * settings.inertia, 9., true};
   double rate_before_prediction = 0.;
   // More than seven samples to wrap the buffer, with uneven elapsed times.

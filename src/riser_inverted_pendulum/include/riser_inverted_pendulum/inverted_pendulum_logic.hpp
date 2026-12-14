@@ -139,8 +139,8 @@ struct Parameters {
   double gravity = 9.81; // m / s²
   double height = 1.65;
   double mass = 70.;
-  double max_rate_rad_s = 0.1; // Zero uses the robot model cap.
-  double max_acceleration_rad_s2 = 250.;
+  double max_rate_rad_s = 0.2181662; // DO NOT TOUCH!!!!
+  double max_acceleration_rad_s2 = 1.04719755;
   double lower_pendulum_angle_rad = -0.02, upper_pendulum_angle_rad = 0.02;
   double hard_lower_angle_rad = -0.18, hard_upper_angle_rad = 0.18;
   double home_position_rad = 0.;
