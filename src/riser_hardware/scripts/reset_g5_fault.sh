@@ -42,9 +42,10 @@ declare -A serials=()
 faulted=()
 while read -r ring state discovered_serial; do
   slave=("${bus[@]}" -p "$ring")
-  if [[ $state != PREOP ||
-        $(read_object uint32 0x1018 1) != 0x00000083 ||
-        $(read_object uint32 0x1018 2) != 0x00000004 ||
+  if [[ $state != PREOP ]] ||
+     ! product=$(read_object uint32 0x1018 2) ||
+     [[ $(read_object uint32 0x1018 1) != 0x00000083 ||
+        ( $product != 0x00000004 && $product != 0x0000000a ) ||
         $(read_object uint32 0x1018 3) != 0x00020001 ]]; then
     echo "G5 $ring must match the supported identity and be in PREOP." >&2
     exit 1

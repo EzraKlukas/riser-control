@@ -143,5 +143,36 @@ int main() {
     if (a.feedback_valid || pdo::read_u16(data + a.cw_) != kShutdownWord ||
         pdo::read_s32(data + a.target_) || staged_torque())
       return 5;
+    a.guard_.reset();
+    pdo::write_u16(data + a.sw_, 0x27);
+    read();
+    a.command_ = .5;
+    a.pdo_command_claimed.fill(true);
+    a.pdo_command_values = {15., 9., -.13};
+    a.stage(data, false, false, 1, 100);
+    a.record_sent(data, true);
+    if (a.controlword != 15 || a.target_velocity_counts_s != 50 ||
+        a.commanded_mode != 9 || a.torque_offset_raw != -100)
+      return 16;
+    a.pdo_command_values[G5Axis::ControlwordRequest] = kShutdownWord;
+    a.stage(data, false, false, 1, 100);
+    pdo::write_u16(data + a.sw_, 0x21);
+    read();
+    if (a.guard_.fault() || pdo::read_u16(data + a.cw_) != kShutdownWord ||
+        pdo::read_s32(data + a.target_) || staged_torque())
+      return 17;
+    a.pdo_command_values = {15., 8., -.13};
+    a.stage(data, false, false, 1, 100);
+    if (!a.guard_.fault() || pdo::read_u16(data + a.cw_) != kShutdownWord)
+      return 18;
+    a.pdo_command_values = {15., 9., 1.31};
+    a.guard_.reset();
+    a.stage(data, false, false, 1, 100);
+    if (!a.guard_.fault() || pdo::read_s32(data + a.target_) || staged_torque())
+      return 19;
+    a.stage(data, true, false, 1, 100);
+    if (pdo::read_u16(data + a.cw_) || pdo::read_s32(data + a.target_) ||
+        staged_torque())
+      return 20;
   }
 }

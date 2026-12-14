@@ -25,7 +25,7 @@ if $stop_controllers; then
   controllers=$(sed -E $'s/\x1b\\[[0-9;]*m//g' <<<"$controllers")
   mapfile -t owners < <(awk '
     /^[^[:space:]]/ { name = $1; active = ($NF == "active") }
-    /^[[:space:]]+([^[:space:]\/]+_motor|foot_plate_pitch|ml_angle)\// && active {
+    /^[[:space:]]+([^[:space:]\/]+_motor|foot_plate_pitch|backboard_pitch|ml_angle|ed4072_[0-9]+|el2124_[0-9]+)\// && active {
       if (!seen[name]++) print name
     }
   ' <<<"$controllers")
@@ -36,7 +36,7 @@ fi
 interfaces=$(ros_control list_hardware_interfaces)
 if ! grep -Eq '_motor/velocity.*\[unclaimed\]' <<<"$interfaces" ||
    awk '/\[claimed\]/ && !/ankle_wrench_capture\// { claimed = 1 } END { exit !claimed }' <<<"$interfaces"; then
-  echo "Release all motor command interfaces before requesting PREOP." >&2
+  echo "Release all drive and terminal output command interfaces before requesting PREOP." >&2
   exit 1
 fi
 

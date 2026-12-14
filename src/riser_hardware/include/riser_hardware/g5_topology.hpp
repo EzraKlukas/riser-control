@@ -7,6 +7,15 @@
 #include <vector>
 
 namespace riser_hardware {
+inline constexpr uint32_t kOmronVendor = 0x00000083;
+inline constexpr uint32_t kKn04lProduct = 0x00000004;
+inline constexpr uint32_t kKn15hProduct = 0x0000000a;
+inline constexpr uint32_t kG5Revision = 0x00020001;
+
+inline bool supported_g5_product(uint32_t product) {
+  return product == kKn04lProduct || product == kKn15hProduct;
+}
+
 struct G5Identity {
   uint32_t vendor, product, revision, alias, serial;
 };
@@ -14,6 +23,7 @@ struct AxisAddress {
   std::string name;
   uint32_t ring, alias, serial;
   bool enabled;
+  uint32_t product = kKn04lProduct;
 };
 
 // Non-real-time commissioning check. Excluded drives may be absent. Every
@@ -23,6 +33,9 @@ inline void validate_topology(const std::vector<AxisAddress> &axes,
                               const std::set<uint32_t> &peripherals = {}) {
   std::set<uint32_t> assigned, serials;
   for (const auto &a : axes) {
+    if (!supported_g5_product(a.product) || a.ring > UINT16_MAX ||
+        a.alias > UINT16_MAX)
+      throw std::runtime_error("Invalid product, ring position or alias: " + a.name);
     if (!assigned.insert(a.ring).second ||
         (a.serial && !serials.insert(a.serial).second))
       throw std::runtime_error("Duplicate ring position or serial: " + a.name);
@@ -32,8 +45,8 @@ inline void validate_topology(const std::vector<AxisAddress> &axes,
       continue;
     }
     const auto &drive = ring[a.ring];
-    if (drive.vendor != 0x83 || drive.product != 4 ||
-        drive.revision != 0x20001 || drive.alias != a.alias ||
+    if (drive.vendor != kOmronVendor || drive.product != a.product ||
+        drive.revision != kG5Revision || drive.alias != a.alias ||
         (a.serial && drive.serial != a.serial) ||
         (!a.serial &&
          (ring.size() - peripherals.size() != 1 || a.name != "bottom_motor")))

@@ -36,18 +36,19 @@ class DcProfile {
   double io_result_ = -ENOSYS;
 
 public:
-  int configure(ec_master_t *master, const std::vector<G5Identity> &slaves,
-                uint32_t g5_vendor, uint32_t g5_product) {
+  int configure(ec_master_t *master, const std::vector<G5Identity> &slaves) {
     *this = {};
-    if (slaves.size() > request_.reads.size() / 2) {
-      setup_result_ = -E2BIG;
-      return setup_result_;
-    }
+    // Drives lead the chain and need both clock registers. Use the remaining
+    // capture slots for downstream terminals in ring order.
     for (size_t i = 0; i < slaves.size(); ++i) {
+      const bool g5 = slaves[i].vendor == kOmronVendor &&
+                      supported_g5_product(slaves[i].product);
+      if (request_.count + (g5 ? 2 : 1) > request_.reads.size())
+        break;
       auto &clock = request_.reads[request_.count++];
       clock.position = i;
       clock.address = 0x0910;
-      if (slaves[i].vendor == g5_vendor && slaves[i].product == g5_product) {
+      if (g5) {
         auto &sync0 = request_.reads[request_.count++];
         sync0.position = i;
         sync0.address = 0x0990;

@@ -18,6 +18,14 @@ int main() {
   }
   validate_topology(addresses, ring);
   validate_topology(addresses, {ring.front()});
+  ring.back().product = kKn15hProduct;
+  try {
+    validate_topology(addresses, ring);
+    return 26;
+  } catch (const std::runtime_error &) {
+  }
+  addresses.back().product = kKn15hProduct;
+  validate_topology(addresses, ring); // The fourth drive may be physically present but excluded.
   for (auto &a : addresses)
     a.enabled = true;
   validate_topology(addresses, ring);
@@ -123,5 +131,16 @@ int main() {
   f.healthy = true;
   if (guard.observe(f, .001, .001, 1, false) != 1)
     return 23;
+  guard.reset(3);
+  f.healthy = false;
+  for (int cycle = 0; cycle < 14000; ++cycle)
+    if (guard.observe(f, .001, .001, 1, false) != 0 || guard.fault())
+      return 27;
+  f.healthy = true;
+  if (guard.observe(f, .001, .001, 1, false) != 1 || guard.fault())
+    return 28;
+  f.healthy = false;
+  if (guard.observe(f, .001, .001, 1, false) != 0 || guard.reason() != 3)
+    return 29;
   return EXIT_SUCCESS;
 }

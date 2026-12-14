@@ -43,17 +43,22 @@ struct Feedback {
   int8_t mode;
 };
 class CsvGuard {
-  // IgH's G5 DC acquisition has taken just over five seconds on the Jetson.
-  static constexpr double kAcquisitionTimeout = 10;
+  static constexpr double kFirstDriveAcquisitionS = 10.;
+  // IgH configures the drives in sequence. One G5 has taken over five
+  // seconds to acquire DC, and the shared domain is complete only after
+  // the final configured drive responds.
+  static constexpr double kAdditionalDriveAcquisitionS = 6.;
   bool seen_ = false, enabled_ = false;
   unsigned fault_ = 0;
-  double elapsed_ = 0;
+  double elapsed_ = 0, acquisition_timeout_s_ = kFirstDriveAcquisitionS;
 
 public:
-  void reset() {
+  void reset(unsigned additional_drives = 0) {
     seen_ = enabled_ = false;
     fault_ = 0;
     elapsed_ = 0;
+    acquisition_timeout_s_ =
+        kFirstDriveAcquisitionS + additional_drives * kAdditionalDriveAcquisitionS;
   }
   void trip(unsigned reason = 1) {
     if (!fault_)
@@ -67,7 +72,7 @@ public:
     if (!std::isfinite(dt) || dt <= 0 || (seen_ && dt > 5 * cycle))
       trip(2);
     if (!f.healthy) {
-      if (seen_ || elapsed_ > kAcquisitionTimeout)
+      if (seen_ || elapsed_ > acquisition_timeout_s_)
         trip(3);
       return 0;
     }

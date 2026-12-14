@@ -14,14 +14,13 @@ from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
     OpaqueFunction,
-    Shutdown,
     RegisterEventHandler,
+    Shutdown,
 )
 from launch.event_handlers import OnShutdown
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
-
 
 # R88M-K40030L-BS2: 20-bit incremental encoder (Omron G5 lineup/specification).
 # reports/G5_parameter_reference.html: Pn001=0, Pn748=1, Pn749=1.
@@ -29,7 +28,59 @@ from launch_ros.parameter_descriptions import ParameterValue
 MOTOR_ENCODER_COUNTS_PER_REV = 1 << 20
 
 
-STATES = "position velocity ready reverse_limit forward_limit digital_inputs feedback_valid statusword controlword operating_mode fault_code torque_raw torque_nm brake_release_request brake_output_feedback physical_brake discovered host_fault"
+STATES = (
+    "position velocity ready reverse_limit forward_limit digital_inputs feedback_valid "
+    "statusword controlword operating_mode fault_code torque_raw torque_nm "
+    "brake_release_request brake_output_feedback physical_brake discovered host_fault "
+    "position_counts velocity_counts_s target_velocity_counts_s commanded_mode torque_offset_raw"
+)
+COMMANDS = (
+    "velocity calibration_midpoint calibration_half_travel "
+    "controlword_request mode_request torque_offset_nm"
+)
+
+
+def terminal_positions(context, profile, name):
+    key = name + "_positions"
+    override = LaunchConfiguration(key).perform(context)
+    if override == "none":
+        return []
+    positions = (
+        [int(position.strip()) for position in override.split(",")]
+        if override
+        else profile.get(key, [])
+    )
+    if (not isinstance(positions, list)
+            or any(type(position) is not int or not 0 <= position <= 65535
+                   for position in positions)
+            or len(set(positions)) != len(positions)):
+        raise ValueError(f"Select unique absolute {name.upper()} ring positions, or none")
+    return positions
+
+
+def field_terminal_resources(context, profile):
+    resources = []
+    for name, count in (("ed3078", 8), ("ed4072", 2), ("el2124", 4)):
+        is_input = name == "ed3078"
+        states = ["pdo_valid"]
+        commands = []
+        if not is_input:
+            states.append("output_fault")
+        for i in range(1, count + 1):
+            if is_input:
+                states.extend((f"input_{i}", f"input_{i}_status", f"input_{i}_valid"))
+            elif name == "ed4072":
+                states.extend((f"output_{i}_sent_v", f"output_{i}_status"))
+                commands.append(f"output_{i}_v")
+            else:
+                states.append(f"output_{i}_sent")
+                commands.append(f"output_{i}")
+        kind = "sensor" if is_input else "gpio"
+        interfaces = "".join(f'<state_interface name="{key}"/>' for key in states)
+        interfaces += "".join(f'<command_interface name="{key}"/>' for key in commands)
+        for position in terminal_positions(context, profile, name):
+            resources.append(f'<{kind} name="{name}_{position}">{interfaces}</{kind}>')
+    return resources
 
 
 def setup(context):
@@ -46,10 +97,14 @@ def setup(context):
     ]
     values = {key: LaunchConfiguration(key).perform(context) for key in keys}
     config_directory = Path(get_package_share_directory("riser_bringup")) / "config"
-    profile = yaml.safe_load((config_directory / "axes.yaml").read_text())
+    profile = yaml.safe_load(
+        Path(LaunchConfiguration("axes_file").perform(context)).expanduser().read_text()
+    )
     axes = profile["axes"]
     bottom = axes["bottom"]
-    scale = MOTOR_ENCODER_COUNTS_PER_REV / float(bottom["metres_per_revolution"])
+    scale = float(bottom.get("command_units_per_revolution", MOTOR_ENCODER_COUNTS_PER_REV)) / float(
+        bottom["metres_per_revolution"]
+    )
     values.update(
         position_units_per_m=str(scale),
         velocity_units_per_m_s=str(scale),
@@ -63,7 +118,8 @@ def setup(context):
     if not set(axes) <= {"bottom", "top", "torso", "hip"}:
         raise ValueError("Unknown configured axis")
     enabled = (
-        [name.strip() for name in selection.split(",")]
+        list(axes) if selection == "all"
+        else [name.strip() for name in selection.split(",")]
         if selection
         else profile["enabled"]
     )
@@ -117,31 +173,51 @@ def setup(context):
     }
     links, joints, resources, controllers = [], [], [], ["calibration_controller"]
     if backend == "real":
-        inputs = "".join(f'<state_interface name="button_{i}"/>' for i in range(1, 5))
-        resources.append(f'<sensor name="digital_inputs">{inputs}</sensor>')
+        positions = terminal_positions(context, profile, "el1124")
+        inputs = "".join(f'<state_interface name="input_{i}"/>' for i in range(1, 5))
+        for position in positions:
+            resources.append(
+                f'<sensor name="el1124_{position}">{inputs}'
+                '<state_interface name="pdo_valid"/></sensor>'
+            )
+        button_position = profile.get("button_el1124_position")
+        if button_position is not None and type(button_position) is not int:
+            raise ValueError("button_el1124_position must be an absolute ring position")
+        if button_position in positions:
+            values["button_el1124_position"] = str(button_position)
+            buttons = "".join(f'<state_interface name="button_{i}"/>' for i in range(1, 5))
+            resources.append(f'<sensor name="digital_inputs">{buttons}</sensor>')
+        resources.extend(field_terminal_resources(context, profile))
     states = STATES.split()
+    commands = "".join(f'<command_interface name="{key}"/>' for key in COMMANDS.split())
     for name in enabled:
         axis = dict(axes[name])
         axis_speed = float(axis.pop("max_velocity_m_s"))
         axis_acceleration = float(axis.pop("max_acceleration_m_s2"))
         travel_cap = float(axis.pop("max_travel_m"))
         metres_per_revolution = float(axis.pop("metres_per_revolution"))
+        counts_per_revolution = float(
+            axis.pop("command_units_per_revolution", MOTOR_ENCODER_COUNTS_PER_REV)
+        )
         calibration_speed = float(axis.pop("calibration_speed_m_s"))
         calibration_travel = float(axis.pop("calibration_max_travel_m"))
         switch_span = float(axis.pop("calibration_switch_span_m"))
         limits = (axis_speed, axis_acceleration, travel_cap, metres_per_revolution,
+                  counts_per_revolution,
                   calibration_speed, calibration_travel, switch_span)
         if (not all(isfinite(value) and value > 0 for value in limits)
                 or calibration_speed > axis_speed or switch_span > calibration_travel):
             raise ValueError(f"Invalid motion or calibration limits for {name}")
         axis.pop("max_angular_velocity_rad_s", None)
+        axis.pop("encoder_to_cad_sign", None)
         for key in ["position", "alias"]:
             if name == "bottom" and values[key]:
                 axis[key] = int(values[key], 0)
         joint = name + "_motor"
         values[joint + "_max_velocity_m_s"] = str(axis_speed)
         values[joint + "_calibration_switch_span_m"] = str(switch_span)
-        values[joint + "_units_per_m"] = str(MOTOR_ENCODER_COUNTS_PER_REV / metres_per_revolution)
+        axis_scale = counts_per_revolution / metres_per_revolution
+        values[joint + "_units_per_m"] = str(axis_scale)
         for key in ("torque_angle_fwd_coef", "torque_angle_rev_coef"):
             coefficients = axis.pop(key, [0.0] * 4)
             if not isinstance(coefficients, list) or len(coefficients) != 4:
@@ -151,14 +227,16 @@ def setup(context):
                 raise ValueError(f"{name}.{key} must contain finite coefficients")
             values[f"{joint}_{key}"] = " ".join(map(str, coefficients))
         for key, value in axis.items():
-            if backend == "real" and value is None:
+            if (backend == "real" and value is None
+                    and (key != "rated_torque_nm" or values["commissioning_disabled"] == "0")):
                 raise ValueError(f"Missing commissioned {name} {key}")
-            values[joint + "_" + key] = str(value)
+            if value is not None:
+                values[joint + "_" + key] = str(value)
         links.append(f'<link name="{name}_carriage"/>')
         # Absolute encoder range for URDF. The commissioning budget is relative.
         joints.append(
             f'<joint name="{joint}" type="prismatic"><parent link="base"/><child link="{name}_carriage"/>'
-            f'<axis xyz="0 0 1"/><limit lower="{-(2**31) / scale}" upper="{(2**31 - 1) / scale}" '
+            f'<axis xyz="0 0 1"/><limit lower="{-(2**31) / axis_scale}" upper="{(2**31 - 1) / axis_scale}" '
             f'velocity="{axis_speed}" effort="0"/></joint>'
         )
         initial = {
@@ -179,9 +257,7 @@ def setup(context):
             f'<param name="calibration_max_travel_m">{calibration_travel}</param>'
             f'<param name="calibration_switch_span_m">{switch_span}</param>'
             f'<param name="calibration_speed_m_s">{calibration_speed}</param>'
-            '<command_interface name="velocity"/>'
-            '<command_interface name="calibration_midpoint"/>'
-            f'<command_interface name="calibration_half_travel"/>{interfaces}</joint>'
+            f'{commands}{interfaces}</joint>'
         )
         controller = "motor_profile" if name == "bottom" else name + "_profile"
         controllers.append(controller)
@@ -203,56 +279,68 @@ def setup(context):
         if name not in enabled and axis.get("serial"):
             for key in ("position", "serial", "alias"):
                 values[name + "_motor_" + key] = str(axis[key])
-    if backend == "real" and "bottom" in enabled:
-        angular_speed_cap = float(bottom["max_angular_velocity_rad_s"])
-        if not isfinite(angular_speed_cap) or angular_speed_cap <= 0:
-            raise ValueError("Invalid footplate angular speed cap")
-        model = (
-            Path(get_package_share_directory("riser_bringup"))
-            / "urdf/model/kinematics.yaml"
+            if "product_code" in axis:
+                values[name + "_motor_product_code"] = str(axis["product_code"])
+    if backend == "real" and {"bottom", "top"} & set(enabled):
+        model = json.loads(
+            (config_directory.parent / "urdf/model/kinematics.yaml").read_text()
         )
-        pitch = json.loads(model.read_text())["joints"]["foot_pitch"]
-        # This URDF joint represents the reported mechanism angle. The driver
-        # still evaluates the transmission in the raw CAD pitch coordinates.
-        axis = " ".join(str(-value) for value in pitch["axis"])
-        lower, upper = -pitch["upper"], -pitch["lower"]
-        links.append('<link name="foot_platform"/>')
-        joints.append(
-            '<joint name="foot_plate_pitch" type="revolute">'
-            f'<parent link="base"/><child link="foot_platform"/><axis xyz="{axis}"/>'
-            f'<limit lower="{lower}" upper="{upper}" '
-            f'velocity="{angular_speed_cap}" effort="{pitch["effort"]}"/></joint>'
+        pitch_joints = (
+            ("bottom", "footplate", "foot_pitch", "foot_plate_pitch",
+             "foot_platform", "angle", -1),
+            ("top", "backboard", "frame_pitch", "backboard_pitch",
+             "tilt_frame", "backboard", 1),
         )
-        gain = float(LaunchConfiguration("footplate_position_gain_s_inv").perform(context))
-        if not isfinite(gain) or gain < 0:
-            raise ValueError("Footplate position gain must be finite and nonnegative")
-        values.update(
-            footplate_lower_rad=str(pitch["lower"]),
-            footplate_upper_rad=str(pitch["upper"]),
-            footplate_rate_rad_s=str(angular_speed_cap),
-            footplate_position_gain_s_inv=str(gain),
-        )
-        position_command = '<command_interface name="position"/>' if gain > 0 else ""
-        resources.append(
-            f'<joint name="foot_plate_pitch">{position_command}'
-            '<command_interface name="velocity"/>'
-            f'<param name="lower">{lower}</param><param name="upper">{upper}</param>'
-            f'<param name="velocity_limit">{angular_speed_cap}</param>'
-            '<state_interface name="position"/>'
-            '<state_interface name="velocity"/><state_interface name="valid"/>'
-            '<state_interface name="reverse_limit"/><state_interface name="forward_limit"/></joint>'
-        )
-        for name, mode in [("angle_profile", "velocity"), ("angle_position_profile", "position")]:
-            if mode == "position" and gain == 0:
+        for motor, prefix, model_key, joint, link, controller, sign in pitch_joints:
+            if motor not in enabled:
                 continue
-            controllers.append(name)
-            manager_params[name] = deepcopy(controller_type)
-            config[name] = deepcopy(template)
-            config[name]["ros__parameters"].update(
-                joint="foot_plate_pitch",
-                jog_mode=True,
-                command_mode=mode,
+            pitch = model["joints"][model_key]
+            rate = float(axes[motor].get("max_angular_velocity_rad_s", pitch["velocity"]))
+            gain = float(LaunchConfiguration(prefix + "_position_gain_s_inv").perform(context))
+            if not isfinite(rate) or rate <= 0 or not isfinite(gain) or gain < 0:
+                raise ValueError(f"Invalid angular speed cap or position gain for {joint}")
+            lower, upper = sorted((sign * pitch["lower"], sign * pitch["upper"]))
+            axis = " ".join(str(sign * value) for value in pitch["axis"])
+            links.append(f'<link name="{link}"/>')
+            joints.append(
+                f'<joint name="{joint}" type="revolute">'
+                f'<parent link="base"/><child link="{link}"/><axis xyz="{axis}"/>'
+                f'<limit lower="{lower}" upper="{upper}" velocity="{rate}" '
+                f'effort="{pitch["effort"]}"/></joint>'
             )
+            values.update({
+                prefix + "_lower_rad": str(pitch["lower"]),
+                prefix + "_upper_rad": str(pitch["upper"]),
+                prefix + "_rate_rad_s": str(rate),
+                prefix + "_position_gain_s_inv": str(gain),
+            })
+            if motor == "top":
+                encoder_sign = float(axes[motor].get("encoder_to_cad_sign", 1))
+                if encoder_sign not in (-1, 1):
+                    raise ValueError("top.encoder_to_cad_sign must be +1 or -1")
+                values["backboard_encoder_sign"] = str(encoder_sign)
+                values["backboard_neutral_cad_rad"] = str(model["neutral_cad"][model_key])
+            position_command = '<command_interface name="position"/>' if gain > 0 else ""
+            resources.append(
+                f'<joint name="{joint}">{position_command}'
+                '<command_interface name="velocity"/>'
+                f'<param name="lower">{lower}</param><param name="upper">{upper}</param>'
+                f'<param name="velocity_limit">{rate}</param>'
+                '<state_interface name="position"/>'
+                '<state_interface name="velocity"/><state_interface name="valid"/>'
+                '<state_interface name="reverse_limit"/><state_interface name="forward_limit"/></joint>'
+            )
+            for suffix, mode in (("_profile", "velocity"), ("_position_profile", "position")):
+                if mode == "position" and gain == 0:
+                    continue
+                name = controller + suffix
+                controllers.append(name)
+                manager_params[name] = deepcopy(controller_type)
+                config[name] = deepcopy(template)
+                params = config[name]["ros__parameters"]
+                params.setdefault("max_travel_m", 0.0872664626)  # 5 degrees per jog
+                params.setdefault("max_acceleration_m_s2", 0.55)  # rad/s²
+                params.update(joint=joint, jog_mode=True, command_mode=mode)
     pendulum_mode = LaunchConfiguration("pendulum_mode").perform(context)
     ml_separation = profile.get("ml_max_separation_m")
     ml_enabled = backend == "real" and {"torso", "hip"} <= set(enabled) and ml_separation is not None
@@ -294,7 +382,13 @@ def setup(context):
             max_travel_m=min(angle, 0.0872664626),  # 5 degrees
             max_acceleration_m_s2=0.5,
         )
-    wrench_enabled = LaunchConfiguration("force_plates").perform(context) == "true"
+    force_plates = LaunchConfiguration("force_plates").perform(context)
+    configured_force_plates = profile.get("force_plates", False)
+    if type(configured_force_plates) is not bool:
+        raise ValueError("force_plates in axes_file must be true or false")
+    wrench_enabled = force_plates == "true" or (
+        not force_plates and backend == "real" and configured_force_plates
+    )
     if pendulum_mode == "ml" and not (ml_enabled and wrench_enabled):
         raise ValueError("ML pendulum requires commissioned hip and torso ML and force_plates:=true")
     if backend == "real" and not wrench_enabled:
@@ -327,7 +421,8 @@ def setup(context):
         balance = config["inverted_pendulum"]["ros__parameters"]
         footplate_enabled = "bottom" in enabled
         available_modes = [mode for mode, available in
-                           (("footplate", footplate_enabled), ("ml", ml_enabled))
+                           (("footplate", footplate_enabled), ("ml", ml_enabled),
+                            ("backboard", "top" in enabled))
                            if available]
         mode = pendulum_mode or balance.get("mode", "footplate")
         if not pendulum_mode and mode not in available_modes and available_modes:
@@ -481,7 +576,15 @@ def generate_launch_description():
             "capture_on_start", default_value="true", choices=["true", "false"],
             description="Start capture with hardware or wait for the console's Start button.",
         ),
-        DeclareLaunchArgument("enabled_axes", default_value=""),
+        DeclareLaunchArgument(
+            "axes_file", default_value=str(
+                Path(get_package_share_directory("riser_bringup")) / "config/axes.yaml"
+            ),
+        ),
+        DeclareLaunchArgument(
+            "enabled_axes", default_value="",
+            description="Comma-separated drive names, or all. Empty uses axes_file.",
+        ),
         DeclareLaunchArgument("servo_plot_decimation", default_value="40"),
         DeclareLaunchArgument("wrench_plot_decimation", default_value="40"),
         DeclareLaunchArgument("plot_cpu", default_value="auto"),
@@ -496,6 +599,11 @@ def generate_launch_description():
             "commissioning_disabled", default_value="1", choices=["0", "1"]
         )
     ]
+    for terminal in ("el1124", "ed3078", "ed4072", "el2124"):
+        args.append(DeclareLaunchArgument(
+            terminal + "_positions", default_value="",
+            description="Comma-separated absolute ring positions, or none. Empty uses axes_file.",
+        ))
     args += [DeclareLaunchArgument("product_code", default_value="0x00000004")]
     args += [
         DeclareLaunchArgument(
@@ -507,7 +615,7 @@ def generate_launch_description():
         )
     ]
     args.append(
-        DeclareLaunchArgument("force_plates", default_value="false", choices=["true", "false"])
+        DeclareLaunchArgument("force_plates", default_value="", choices=["", "true", "false"])
     )
     args.append(DeclareLaunchArgument("pendulum_mode", default_value="",
                                       choices=["", "footplate", "backboard", "ml"]))
@@ -517,4 +625,5 @@ def generate_launch_description():
                           "config/control_coordinates.json"),
     ))
     args.append(DeclareLaunchArgument("footplate_position_gain_s_inv", default_value="0"))
+    args.append(DeclareLaunchArgument("backboard_position_gain_s_inv", default_value="0"))
     return LaunchDescription(args + [OpaqueFunction(function=setup)])

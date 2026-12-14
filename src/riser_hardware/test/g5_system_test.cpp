@@ -19,13 +19,15 @@ struct ec_slave_config {
 namespace {
 ec_master master;
 ec_domain domain;
-std::array<ec_slave_config, 4> slaves;
-unsigned count = 0;
+std::array<ec_domain, 5> terminal_domains;
+std::array<ec_slave_config, 11> slaves;
+unsigned count = 0, domains_created = 0;
 bool complete = true;
 uint64_t application_ns = 0, reference_ns = 0;
 } // namespace
 
 ec_master_t *ecrt_request_master(unsigned index) {
+  domains_created = 0;
   return index == 0 ? &master : nullptr;
 }
 void ecrt_release_master(ec_master_t *) {}
@@ -42,13 +44,33 @@ int ecrt_master_get_slave(ec_master_t *, uint16_t index,
   info->product_code = 4;
   info->revision_number = 0x20001;
   info->serial_number = 100 + index;
+  if (index == 3)
+    info->product_code = riser_hardware::kKn15hProduct;
+  if (index >= 4) {
+    info->vendor_id = riser_hardware::Elm3604::vendor;
+    info->product_code = std::array{
+        riser_hardware::Elm3604::coupler, riser_hardware::Elm3604::product,
+        0x0c061052u, 0x0fe81052u, riser_hardware::El1124::product,
+        riser_hardware::El1124::product, 0x084c3052u}[index - 4];
+    if (index == 5)
+      info->revision_number = riser_hardware::Elm3604::revision;
+  }
   return 0;
 }
-ec_domain_t *ecrt_master_create_domain(ec_master_t *) { return &domain; }
+ec_domain_t *ecrt_master_create_domain(ec_master_t *) {
+  const auto index = domains_created++;
+  if (index == 0)
+    return &domain;
+  return index <= terminal_domains.size() ? &terminal_domains[index - 1] : nullptr;
+}
 ec_slave_config_t *ecrt_master_slave_config(ec_master_t *, uint16_t alias,
                                             uint16_t index, uint32_t vendor,
                                             uint32_t product) {
-  if (alias || index >= count || vendor != 0x83 || product != 4)
+  ec_slave_info_t identity{};
+  if (alias || ecrt_master_get_slave(nullptr, index, &identity) ||
+      identity.vendor_id != vendor || identity.product_code != product)
+    return nullptr;
+  if (index == 4 || index == 5)
     return nullptr;
   slaves[index].base = index * 64;
   return &slaves[index];
@@ -68,7 +90,35 @@ int ecrt_slave_config_pdos(ec_slave_config_t *sc, unsigned,
                                                                          : -1;
 }
 int ecrt_slave_config_reg_pdo_entry(ec_slave_config_t *sc, uint16_t index,
-                                    uint8_t sub, ec_domain_t *, unsigned *) {
+                                    uint8_t sub, ec_domain_t *, unsigned *bit) {
+  const unsigned position = sc->base / 64;
+  if ((position == 8 || position == 9) && sub == 1 && bit && index >= 0x6000 &&
+      index <= 0x6030 && index % 16 == 0) {
+    *bit = (index - 0x6000) / 16;
+    return 0;
+  }
+  if (position == 6 && index >= 0x6000 && index <= 0x6070 && index % 16 == 0) {
+    const int byte = (index - 0x6000) / 16 * 6;
+    if (sub == 1 && bit) {
+      *bit = 0;
+      return byte;
+    }
+    if (sub == 0x13 && !bit)
+      return byte + 2;
+  }
+  if (position == 7 && index % 16 == 0) {
+    if (sub == 2 && bit && (index == 0x6000 || index == 0x6010)) {
+      *bit = 1;
+      return 8 + (index - 0x6000) / 8;
+    }
+    if (sub == 0x13 && !bit && (index == 0x7000 || index == 0x7010))
+      return (index - 0x7000) / 4;
+  }
+  if (position == 10 && sub == 1 && bit && index >= 0x7000 &&
+      index <= 0x7030 && index % 16 == 0) {
+    *bit = (index - 0x7000) / 16;
+    return 0;
+  }
   return sub || !sc->offsets.count(index)
              ? -1
              : static_cast<int>(sc->offsets.at(index));
@@ -112,12 +162,26 @@ int ecrt_slave_config_sdo8(ec_slave_config_t *, uint16_t, uint8_t, uint8_t) {
 int ecrt_slave_config_sdo16(ec_slave_config_t *, uint16_t, uint8_t, uint16_t) {
   return 0;
 }
+int ecrt_slave_config_sdo32(ec_slave_config_t *, uint16_t, uint8_t, uint32_t) {
+  return 0;
+}
+int ecrt_slave_config_sync_manager(ec_slave_config_t *sc, uint8_t index,
+                                    ec_direction_t direction, ec_watchdog_mode_t mode) {
+  return direction == EC_DIR_OUTPUT && mode == EC_WD_ENABLE &&
+         ((sc->base == 7 * 64 && index == 2) || (sc->base == 10 * 64 && index == 0))
+             ? 0 : -1;
+}
+int ecrt_slave_config_watchdog(ec_slave_config_t *, uint16_t divider, uint16_t intervals) {
+  return divider == 2498 && intervals == 1000 ? 0 : -1;
+}
 
 int exercise(unsigned enabled, bool inhibited, bool calibrated) {
   using Callback = hardware_interface::CallbackReturn;
   using Result = hardware_interface::return_type;
   hardware_interface::HardwareComponentInterfaceParams params;
   auto &info = params.hardware_info;
+  using DriveAxis = riser_hardware::G5Axis;
+  constexpr auto commands_per_axis = 3 + DriveAxis::pdo_commands.size();
   info.name = "G5Test";
   info.type = "system";
   info.hardware_parameters = {
@@ -132,17 +196,17 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
   std::vector<std::string> keys;
   for (unsigned i = 0; i < enabled; ++i) {
     hardware_interface::ComponentInfo joint;
-    joint.name = std::array<std::string, 4>{"bottom_motor", "top_motor",
-                                            "torso_motor", "hip_motor"}[i];
-    if (enabled == 3 && i == 1)
-      joint.name = "hip_motor";
+    joint.name = std::array<std::string, 4>{"bottom_motor", "hip_motor",
+                                            "torso_motor", "top_motor"}[i];
     keys.push_back(joint.name + "/velocity");
     hardware_interface::InterfaceInfo iface;
-    for (const auto *name : {"velocity", "calibration_midpoint", "calibration_half_travel"}) {
-      iface.name = name;
+    DriveAxis axis;
+    std::vector<hardware_interface::CommandInterface> axis_commands;
+    axis.export_commands(axis_commands);
+    for (const auto &command : axis_commands) {
+      iface.name = command.get_interface_name();
       joint.command_interfaces.push_back(iface);
     }
-    riser_hardware::G5Axis axis;
     std::vector<hardware_interface::StateInterface> states;
     axis.export_states(states);
     for (const auto &state : states) {
@@ -157,6 +221,11 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
              {"rated_torque_nm", "1.3"},
              {"calibration_switch_span_m", ".12"}})
       info.hardware_parameters[joint.name + "_" + kv.first] = kv.second;
+    if (i == 3) {
+      info.hardware_parameters["top_motor_product_code"] = "0x0a";
+      if (inhibited)
+        info.hardware_parameters.erase("top_motor_rated_torque_nm");
+    }
     if (i == 0)
       info.hardware_parameters[joint.name + "_torque_angle_fwd_coef"] =
           "0 0 0 0.13";
@@ -184,6 +253,64 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
     info.joints.push_back(ml);
   }
   auto &parameters = info.hardware_parameters;
+  if (enabled == 4) {
+    auto backboard = pitch;
+    backboard.name = "backboard_pitch";
+    info.joints.push_back(backboard);
+    parameters["backboard_lower_rad"] = "-0.23006989930207766";
+    parameters["backboard_upper_rad"] = "0.216348932826856";
+    parameters["backboard_rate_rad_s"] = "0.12";
+    parameters["backboard_position_gain_s_inv"] = "2";
+    parameters["backboard_neutral_cad_rad"] = "0.001003136473";
+    parameters["backboard_encoder_sign"] = "1";
+    const auto add_terminal = [&](const char *name, unsigned position,
+                                  riser_hardware::FieldTerminalType type) {
+      riser_hardware::FieldTerminal terminal(name, position, type);
+      hardware_interface::ComponentInfo resource;
+      resource.name = name;
+      const auto add = [](auto &target, const auto &interfaces) {
+        for (const auto &interface : interfaces) {
+          hardware_interface::InterfaceInfo iface;
+          iface.name = interface.get_interface_name();
+          target.push_back(iface);
+        }
+      };
+      std::vector<hardware_interface::StateInterface> states;
+      std::vector<hardware_interface::CommandInterface> commands;
+      terminal.export_states(states);
+      terminal.export_commands(commands);
+      add(resource.state_interfaces, states);
+      add(resource.command_interfaces, commands);
+      if (terminal.has_outputs())
+        info.gpios.push_back(resource);
+      else
+        info.sensors.push_back(resource);
+    };
+    using Field = riser_hardware::FieldTerminalType;
+    add_terminal("ed3078_6", 6, Field::Ed3078);
+    add_terminal("ed4072_7", 7, Field::Ed4072);
+    add_terminal("el2124_10", 10, Field::El2124);
+    const auto add_input = [&](const std::string &name, const auto &channels,
+                               bool pdo_valid) {
+      hardware_interface::ComponentInfo sensor;
+      sensor.name = name;
+      hardware_interface::InterfaceInfo iface;
+      for (const auto *channel : channels) {
+        iface.name = channel;
+        sensor.state_interfaces.push_back(iface);
+      }
+      if (pdo_valid) {
+        iface.name = "pdo_valid";
+        sensor.state_interfaces.push_back(iface);
+      }
+      info.sensors.push_back(sensor);
+    };
+    using Input = riser_hardware::El1124;
+    add_input("el1124_8", Input::channels, true);
+    add_input("el1124_9", Input::channels, true);
+    add_input("digital_inputs", Input::buttons, false);
+    parameters["button_el1124_position"] = "8";
+  }
   parameters["footplate_lower_rad"] = "-0.45";
   parameters["footplate_upper_rad"] = "0.20";
   parameters["footplate_rate_rad_s"] = "0.2";
@@ -202,7 +329,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
   count = enabled - 1;
   if (hw.on_configure(state) == Callback::SUCCESS)
     return 2;
-  count = enabled;
+  count = enabled == 4 ? slaves.size() : enabled;
   if (hw.on_configure(state) != Callback::SUCCESS ||
       hw.on_activate(state) != Callback::SUCCESS)
     return 3;
@@ -211,8 +338,21 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
     return 4;
   auto commands = hw.export_command_interfaces();
   auto states = hw.export_state_interfaces();
+  const auto set_command = [&](const std::string &key, double value) {
+    const auto found = std::find_if(commands.begin(), commands.end(),
+                                    [&](const auto &command) {
+                                      return command.get_name() == key;
+                                    });
+    return found != commands.end() && found->set_value(value);
+  };
+  const auto state_value = [&](const std::string &key) -> double {
+    const auto found = std::find_if(states.begin(), states.end(),
+                                    [&](const auto &s) { return s.get_name() == key; });
+    return found == states.end() ? NAN : found->get_optional().value_or(NAN);
+  };
   const auto pitch_state = [&](size_t i) {
-    return states[states.size() - 5 + i].get_optional().value_or(NAN);
+    return state_value(pitch.name + "/" +
+                       std::array{"position", "velocity", "valid"}[i]);
   };
   const std::string angle = "foot_plate_pitch/position";
   const std::string angular_rate = "foot_plate_pitch/velocity";
@@ -232,12 +372,35 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
     EC_WRITE_S8(domain.bytes.data() + offset.at(0x6061), 9);
     pdo::write_s32(domain.bytes.data() + offset.at(0x6064), 50);
     pdo::write_s32(domain.bytes.data() + offset.at(0x606c), 1);
-    if (!commands[3 * i].set_value(i % 2 ? -.5 : .5))
+    if (!commands[commands_per_axis * i].set_value(i % 2 ? -.5 : .5))
       return 5;
   }
   complete = true;
+  terminal_domains[0].bytes[0] = 0x01;
+  terminal_domains[1].bytes[0] = 0x08;
+  pdo::write_u32(terminal_domains[2].bytes.data() + 2, std::bit_cast<uint32_t>(-2.5f));
+  pdo::write_u16(terminal_domains[2].bytes.data() + 7 * 6, 0x4000);
+  pdo::write_u16(terminal_domains[3].bytes.data() + 8, 0);
   read_cycle();
   hw.write(rclcpp::Time(0), period);
+  if (enabled == 4 &&
+      (state_value("top_motor/position_counts") != 50. ||
+       state_value("top_motor/velocity_counts_s") != 1. ||
+       state_value("top_motor/commanded_mode") != 9. ||
+       state_value("top_motor/target_velocity_counts_s") != (inhibited ? 0. : -500.) ||
+       state_value("el1124_8/pdo_valid") != 1. ||
+       state_value("el1124_9/pdo_valid") != 1. ||
+       state_value("el1124_8/input_4") != 0. ||
+       state_value("el1124_9/input_4") != 1. ||
+       state_value("digital_inputs/button_1") != 1. ||
+       state_value("ed3078_6/input_1") != -2.5 ||
+       state_value("ed3078_6/input_8_status") != 0x4000 ||
+       state_value("ed3078_6/input_8_valid") != 0. ||
+       !std::isnan(state_value("ed3078_6/input_8")) ||
+       state_value("backboard_pitch/valid") != 0. ||
+       hw.prepare_command_mode_switch({"backboard_pitch/velocity"}, keys) != Result::ERROR ||
+       (inhibited && !std::isnan(state_value("top_motor/torque_nm")))))
+    return 33;
   for (unsigned i = 0; i < enabled; ++i) {
     auto &offset = slaves[i].offsets;
     const auto torque_offset =
@@ -248,6 +411,33 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
             (inhibited ? 0 : (i % 2 ? -500 : 500)) ||
         pdo::read_s16(domain.bytes.data() + offset.at(0x60b2)) != torque_offset)
       return 6;
+  }
+  if (enabled == 4) {
+    const std::vector<std::string> gpio_keys{"ed4072_7/output_1_v", "el2124_10/output_4"};
+    if (hw.perform_command_mode_switch(gpio_keys, {}) != Result::OK ||
+        !set_command(gpio_keys[0], -3.5) || !set_command(gpio_keys[1], 1.))
+      return 34;
+    read_cycle();
+    hw.write(rclcpp::Time(0), period);
+    if (state_value("ed4072_7/output_1_sent_v") != (inhibited ? 0. : -3.5) ||
+        state_value("el2124_10/output_4_sent") != (inhibited ? 0. : 1.) ||
+        std::bit_cast<float>(pdo::read_u32(terminal_domains[3].bytes.data())) !=
+            (inhibited ? 0.f : -3.5f) ||
+        terminal_domains[4].bytes[0] != (inhibited ? 0 : 8))
+      return 35;
+    // An ED4072 field-supply warning and an invalid EL2124 request each
+    // latch zero on the corresponding output module.
+    pdo::write_u16(terminal_domains[3].bytes.data() + 8, 0x0020);
+    if (!set_command(gpio_keys[1], NAN))
+      return 36;
+    read_cycle();
+    hw.write(rclcpp::Time(0), period);
+    if (state_value("ed4072_7/output_1_sent_v") != 0. ||
+        state_value("el2124_10/output_4_sent") != 0. ||
+        state_value("ed4072_7/output_fault") != (inhibited ? 0. : 1.) ||
+        state_value("el2124_10/output_fault") != (inhibited ? 0. : 1.) ||
+        hw.perform_command_mode_switch({}, gpio_keys) != Result::OK)
+      return 37;
   }
   if (inhibited) {
     read_cycle();
@@ -274,6 +464,11 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
         !commands[0].set_value(0.) ||
         !commands[1].set_value(inhibited ? 0. : .05) || !commands[2].set_value(.06))
       return 20;
+    if (enabled == 4 &&
+        (!set_command("top_motor/velocity", 0.) ||
+         !set_command("top_motor/calibration_midpoint", inhibited ? 0. : .05) ||
+         !set_command("top_motor/calibration_half_travel", .332)))
+      return 38;
     read_cycle();
     using namespace riser_kinematics;
     Axis model;
@@ -288,10 +483,26 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
         hw.prepare_command_mode_switch({angle}, {}) != Result::ERROR ||
         hw.perform_command_mode_switch({angular_rate}, calibration) != Result::OK)
       return 13;
+    if (enabled == 4) {
+      const std::string rate = "backboard_pitch/velocity";
+      const auto top_feedback = state_value("backboard_pitch/position");
+      if (state_value("backboard_pitch/valid") != 1. || !std::isfinite(top_feedback) ||
+          (!inhibited && std::abs(top_feedback) > 1e-9) ||
+          hw.perform_command_mode_switch({rate}, {}) != Result::OK ||
+          hw.prepare_command_mode_switch({"top_motor/velocity"}, {}) != Result::ERROR ||
+          !set_command(rate, .04))
+        return 39;
+      read_cycle();
+      hw.write(rclcpp::Time(0), period);
+      const auto target = pdo::read_s32(domain.bytes.data() + slaves[3].offsets.at(0x60ff));
+      if ((inhibited ? target != 0 : target == 0) ||
+          hw.perform_command_mode_switch({}, {rate}) != Result::OK)
+        return 40;
+    }
     if (!inhibited) {
       auto *target = domain.bytes.data() + slaves[0].offsets.at(0x60ff);
       for (double rate : {-.08, .08}) {
-        if (!commands[enabled * 3 + 1].set_value(rate))
+        if (!set_command(angular_rate, rate))
           return 14;
         read_cycle();
         hw.write(rclcpp::Time(0), period);
@@ -299,7 +510,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
           return 15;
       }
       if (hw.perform_command_mode_switch({angle}, {angular_rate}) != Result::OK ||
-          !commands[enabled * 3].set_value(.01))
+          !set_command(angle, .01))
         return 16;
       read_cycle();
       hw.write(rclcpp::Time(0), period);
@@ -318,8 +529,10 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
       if (pitch_state(2) != 0)
         return 22;
     } else {
-      if (!commands[enabled * 3 + 1].set_value(.08))
+      if (!set_command(angular_rate, .08))
         return 29;
+      if (enabled == 4)
+        read_cycle();
       hw.write(rclcpp::Time(0), period);
       read_cycle();
       if (pitch_state(2) != 1 || !(pitch_state(1) > 0.) ||
@@ -339,15 +552,15 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
     if (hw.perform_command_mode_switch(calibration, keys) != Result::OK)
       return 26;
     for (unsigned i : {1U, 2U}) {
-      if (!commands[3 * i].set_value(0.) ||
-          !commands[3 * i + 1].set_value(inhibited ? 0. : .05) ||
-          !commands[3 * i + 2].set_value(.06))
+      if (!commands[commands_per_axis * i].set_value(0.) ||
+          !commands[commands_per_axis * i + 1].set_value(inhibited ? 0. : .05) ||
+          !commands[commands_per_axis * i + 2].set_value(.06))
         return 26;
     }
     read_cycle();
     if (hw.prepare_command_mode_switch({ml}, {}) != Result::ERROR ||
         hw.perform_command_mode_switch({ml}, calibration) != Result::OK ||
-        !commands[3 * enabled].set_value(.02))
+        !set_command(ml, .02))
       return 26;
     hw.write(rclcpp::Time(0), period);
     const auto target = [&](unsigned i) {

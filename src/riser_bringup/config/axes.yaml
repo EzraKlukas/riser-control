@@ -1,7 +1,16 @@
-# Absolute bus positions and G5 serials read on riserms on 2026-12-03.
+# Absolute bus positions and G5 identities read on riserms on 2026-12-14.
 # Verify rated torque against each installed motor nameplate before powered tests.
 # Torque coefficients are [x³, x², x, constant], from motor position in m to N·m.
 enabled: [bottom]
+# The EK1100 follows the drive bank. Select only the terminal PDOs in use.
+force_plates: false
+el1124_positions: [8, 9]
+ed3078_positions: [6]
+# Opt in after checking field wiring and the downstream equipment's zero state.
+ed4072_positions: []
+el2124_positions: []
+# Preserve the existing button interface on the first terminal.
+button_el1124_position: 8
 # Set a verified positive separation limit to enable calibrated real ML.
 ml_max_separation_m: 0.1
 axes:
@@ -48,13 +57,19 @@ axes:
     calibration_max_travel_m: 0.60
     torque_angle_fwd_coef: [0., 0., 0., 0.]
     torque_angle_rev_coef: [0., 0., 0., 0.]
-  # Retain the named top axis for mock runs. It is absent from this real chain.
   top:
     position: 3
     alias: 0
-    serial: null
+    product_code: 0x0000000a  # R88D-KN15H-ECT
+    serial: 0x10040034
+    # Fill in the installed motor's nameplate value before powered checkout.
     rated_torque_nm: null
+    # Provisional commissioning values. Confirm gearing and limits on the rig.
+    command_units_per_revolution: 1048576
     metres_per_revolution: 0.010
+    # Same stroke convention as the CAD model. Verify on the real mechanism.
+    encoder_to_cad_sign: 1
+    max_angular_velocity_rad_s: 0.012
     max_velocity_m_s: 0.40
     max_acceleration_m_s2: 4.0
     max_travel_m: 0.180

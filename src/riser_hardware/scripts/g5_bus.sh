@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Shared helpers for the Omron G5 model supported by RiserSystem.
+# Shared helpers for the Omron G5 models supported by RiserSystem.
 g5_drives() {
   local listing
   listing=$("${bus[@]}" slaves -v) || return
   awk '
     function emit() {
-      if (vendor == "0x00000083" && product == "0x00000004") {
+      if (vendor == "0x00000083" &&
+          (product == "0x00000004" || product == "0x0000000a")) {
         if (revision == "0x00020001" && serial ~ /^0x[0-9a-f]+$/ && state != "")
           print position, state, serial
         else {

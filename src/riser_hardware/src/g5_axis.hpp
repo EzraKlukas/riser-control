@@ -14,6 +14,14 @@
 
 namespace riser_hardware {
 struct G5Axis {
+  static constexpr int8_t kCsvMode = 9;
+  enum PdoCommand { ControlwordRequest, ModeRequest, TorqueOffsetNm };
+  inline static constexpr std::array pdo_commands{
+      "controlword_request", "mode_request", "torque_offset_nm"};
+  std::array<std::string, pdo_commands.size()> pdo_command_keys;
+  std::array<double, pdo_commands.size()> pdo_command_values{};
+  std::array<bool, pdo_commands.size()> pdo_command_claimed{};
+  bool servo_inhibited = false;
   ec_slave_config_t *slave_ = nullptr;
   std::string name, key, midpoint_key;
   double rated_torque = NAN;
@@ -43,6 +51,9 @@ struct G5Axis {
          torque_raw = NAN, torque_nm = NAN, brake_request = NAN,
          unknown_output = NAN, unknown_brake = NAN, discovered = 0,
          host_fault = 0;
+  double position_counts = NAN, velocity_counts_s = NAN,
+         target_velocity_counts_s = NAN, commanded_mode = NAN,
+         torque_offset_raw = NAN;
   CsvGuard guard_;
   bool claimed_ = false, limit_blocked = false;
   struct CommissioningStats {
@@ -105,8 +116,10 @@ struct G5Axis {
         io_ok && domain.wc_state == EC_WC_COMPLETE && slave.operational;
     feedback_valid = healthy;
     if (healthy) {
-      position_ = pdo::read_s32(data_ + pos_) / position_scale_;
-      velocity_ = pdo::read_s32(data_ + vel_) / velocity_scale_;
+      position_counts = pdo::read_s32(data_ + pos_);
+      velocity_counts_s = pdo::read_s32(data_ + vel_);
+      position_ = position_counts / position_scale_;
+      velocity_ = velocity_counts_s / velocity_scale_;
       const uint32_t inputs = pdo::read_u32(data_ + dio_);
       reverse_limit_ = (inputs & (1u << 0)) != 0; // NOT, CN1 pin 8
       forward_limit_ = (inputs & (1u << 1)) != 0; // POT, CN1 pin 7
@@ -116,6 +129,8 @@ struct G5Axis {
       fault_code = pdo::read_u16(data_ + fault_offset);
       statusword = pdo::read_u16(data_ + sw_);
       operating_mode = EC_READ_S8(data_ + display_);
+    } else {
+      position_counts = velocity_counts_s = NAN;
     }
     const Feedback feedback{healthy, position_, velocity_,
                             pdo::read_u16(data_ + sw_),
@@ -152,7 +167,7 @@ struct G5Axis {
       stats_.was_operational = slave.operational;
     }
     ready_ = guard_.observe(feedback, dt, cycle_ns_ * 1e-9, speed_limit_,
-                            !commissioning_disabled_);
+                            !commissioning_disabled_ && !servo_inhibited);
     if (commissioning_disabled_) {
       if (healthy && (feedback.status & 0x0004))
         guard_.trip();
@@ -177,8 +192,24 @@ struct G5Axis {
     const double command = claimed_ ? command_ : 0.;
     if (claimed_ && !safe_velocity(command, speed_limit, scale))
       guard_.trip();
+    const bool can_request = !disabled && !stopping;
+    if (can_request && pdo_command_claimed[ControlwordRequest]) {
+      const double word = pdo_command_values[ControlwordRequest];
+      servo_inhibited = word != 0x000f;
+      if (word != 0x000f && word != kShutdownWord)
+        guard_.trip();
+    }
+    if (can_request && pdo_command_claimed[ModeRequest] &&
+        pdo_command_values[ModeRequest] != kCsvMode)
+      guard_.trip();
+    const bool torque_override =
+        can_request && pdo_command_claimed[TorqueOffsetNm];
+    const double requested_torque = pdo_command_values[TorqueOffsetNm];
+    if (torque_override && (!std::isfinite(requested_torque) ||
+                            std::abs(requested_torque) > rated_torque))
+      guard_.trip();
     const bool enabled =
-        !disabled && !stopping && ready_ >= 1 && !guard_.fault();
+        can_request && !servo_inhibited && ready_ >= 1 && !guard_.fault();
     if (command == 0)
       limit_blocked = false;
     if ((command > 0 && forward_limit_ != 0) ||
@@ -188,7 +219,7 @@ struct G5Axis {
       // The command only drives local feedback.
       pdo::write_u16(data_ + cw_, 0);
       pdo::write_s32(data_ + target_, 0);
-      EC_WRITE_S8(data_ + mode_, 9);
+      EC_WRITE_S8(data_ + mode_, kCsvMode);
       pdo::write_s16(data_ + torque_offset_cmd_, 0);
       virtual_velocity =
           !stopping && ready_ == 2 && !limit_blocked && !guard_.fault()
@@ -213,7 +244,11 @@ struct G5Axis {
     }
 
     int16_t torque_offset_permille = 0;
-    if (torque_enabled && torque_direction_ != 0) {
+    if (torque_enabled && torque_override) {
+      if (!calibrating && target != 0)
+        torque_offset_permille = static_cast<int16_t>(
+            std::lround(1000. * (requested_torque / rated_torque)));
+    } else if (torque_enabled && torque_direction_ != 0) {
       const bool position_known =
           !calibrating && std::isfinite(calibration_midpoint) &&
           valid_scale(calibration_half_travel) && std::isfinite(position_);
@@ -229,8 +264,42 @@ struct G5Axis {
     }
     pdo::write_u16(data_ + cw_, word);
     pdo::write_s32(data_ + target_, target);
-    EC_WRITE_S8(data_ + mode_, 9);
+    EC_WRITE_S8(data_ + mode_, kCsvMode);
     pdo::write_s16(data_ + torque_offset_cmd_, torque_offset_permille);
+  }
+  void record_sent(const uint8_t *data, bool sent) {
+    if (!sent) {
+      controlword = brake_request = target_velocity_counts_s = commanded_mode =
+          torque_offset_raw = NAN;
+      return;
+    }
+    controlword = pdo::read_u16(data + cw_);
+    // The drive sequences its brake output internally.
+    brake_request = controlword == 0x000f;
+    target_velocity_counts_s = pdo::read_s32(data + target_);
+    commanded_mode = EC_READ_S8(data + mode_);
+    torque_offset_raw = pdo::read_s16(data + torque_offset_cmd_);
+  }
+  void switch_pdo_claims(const std::vector<std::string> &start,
+                         const std::vector<std::string> &stop) {
+    constexpr std::array<double, pdo_commands.size()> initial{
+        kShutdownWord, kCsvMode, 0.};
+    for (size_t i = 0; i < pdo_commands.size(); ++i) {
+      const auto &key = pdo_command_keys[i];
+      if (std::find(stop.begin(), stop.end(), key) != stop.end())
+        pdo_command_claimed[i] = false;
+      if (std::find(start.begin(), start.end(), key) != start.end()) {
+        pdo_command_values[i] = initial[i];
+        pdo_command_claimed[i] = true;
+      }
+    }
+  }
+  template <class Binding> void export_commands(std::vector<Binding> &result) {
+    result.emplace_back(name, "velocity", &command_);
+    result.emplace_back(name, "calibration_midpoint", &calibration_midpoint);
+    result.emplace_back(name, "calibration_half_travel", &calibration_half_travel);
+    for (size_t i = 0; i < pdo_commands.size(); ++i)
+      result.emplace_back(name, pdo_commands[i], &pdo_command_values[i]);
   }
   template <class Binding> void export_states(std::vector<Binding> &result) {
     result.emplace_back(name, "position", &position_);
@@ -251,17 +320,23 @@ struct G5Axis {
     result.emplace_back(name, "physical_brake", &unknown_brake);
     result.emplace_back(name, "discovered", &discovered);
     result.emplace_back(name, "host_fault", &host_fault);
+    result.emplace_back(name, "position_counts", &position_counts);
+    result.emplace_back(name, "velocity_counts_s", &velocity_counts_s);
+    result.emplace_back(name, "target_velocity_counts_s", &target_velocity_counts_s);
+    result.emplace_back(name, "commanded_mode", &commanded_mode);
+    result.emplace_back(name, "torque_offset_raw", &torque_offset_raw);
   }
   void summary() {
+    const auto log = rclcpp::get_logger(name);
     RCLCPP_INFO(
-        rclcpp::get_logger("bottom_csv"),
+        log,
         "Disabled PDO summary: OP=%" PRIu64 " incomplete=%" PRIu64
         " enabled=%" PRIu64 " faulted=%" PRIu64 " OP_exits=%" PRIu64
         " PREOP_tail=%" PRIu64 " position=[%d,%d] max_interval_ns=%" PRId64,
         stats_.op_cycles, stats_.incomplete, stats_.enabled, stats_.faulted,
         stats_.op_exits, stats_.preop_cycles, stats_.min_position,
         stats_.max_position, stats_.max_interval_ns);
-    RCLCPP_INFO(rclcpp::get_logger("bottom_csv"),
+    RCLCPP_INFO(log,
                 "Incomplete OP detail: WKC 0=%" PRIu64 " 1=%" PRIu64
                 " 2=%" PRIu64 " other=%" PRIu64 " first=%" PRIu64
                 " last=%" PRIu64 " longest_burst=%" PRIu64,
