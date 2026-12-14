@@ -6,6 +6,7 @@
 #include "footplate_pitch.hpp"
 #include "g5_axis.hpp"
 #include "lateral_pair.hpp"
+#include "pdo_access.hpp"
 #include "plot_telemetry.hpp"
 #include <algorithm>
 #include <array>
@@ -340,7 +341,7 @@ class RiserSystem final : public hardware_interface::SystemInterface {
         a.guard_.trip();
         a.controlword = a.brake_request = NAN;
       } else {
-        a.controlword = EC_READ_U16(data_ + a.cw_);
+        a.controlword = pdo::read_u16(data_ + a.cw_);
         // Host servo enable request. G5 sequences the assigned brake output
         // internally.
         a.brake_request = a.controlword == 0x000f;
@@ -543,8 +544,8 @@ class RiserSystem final : public hardware_interface::SystemInterface {
       drive.velocity_claimed = axis.claimed_ && !mapped;
       drive.calibrating = axis.calibrating;
       drive.limit_blocked = axis.limit_blocked;
-      drive.controlword = EC_READ_U16(data_ + axis.cw_);
-      drive.target_velocity = EC_READ_S32(data_ + axis.target_);
+      drive.controlword = pdo::read_u16(data_ + axis.cw_);
+      drive.target_velocity = pdo::read_s32(data_ + axis.target_);
       drive.mode = EC_READ_S8(data_ + axis.mode_);
     }
     if (!wrench_capture_.empty() && wrench_capture_.back() != 1.)

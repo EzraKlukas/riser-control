@@ -2,9 +2,10 @@
 // device.
 #include "../src/riser_system.cpp"
 #include <array>
-#include <cstring>
 #include <thread>
 #include <unordered_map>
+
+namespace pdo = riser_hardware::pdo;
 
 struct ec_master {};
 struct ec_domain {
@@ -227,10 +228,10 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
   };
   for (unsigned i = 0; i < enabled; ++i) {
     auto &offset = slaves[i].offsets;
-    EC_WRITE_U16(domain.bytes.data() + offset.at(0x6041), inhibited ? 0x40 : 0x27);
+    pdo::write_u16(domain.bytes.data() + offset.at(0x6041), inhibited ? 0x40 : 0x27);
     EC_WRITE_S8(domain.bytes.data() + offset.at(0x6061), 9);
-    EC_WRITE_S32(domain.bytes.data() + offset.at(0x6064), 50);
-    EC_WRITE_S32(domain.bytes.data() + offset.at(0x606c), 1);
+    pdo::write_s32(domain.bytes.data() + offset.at(0x6064), 50);
+    pdo::write_s32(domain.bytes.data() + offset.at(0x606c), 1);
     if (!commands[3 * i].set_value(i % 2 ? -.5 : .5))
       return 5;
   }
@@ -241,14 +242,11 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
     auto &offset = slaves[i].offsets;
     const auto torque_offset =
         inhibited ? 0 : std::array{100, -200, 0, 0}[i];
-    uint16_t encoded_torque;
-    std::memcpy(&encoded_torque, domain.bytes.data() + offset.at(0x60b2),
-                sizeof(encoded_torque));
-    if (EC_READ_U16(domain.bytes.data() + offset.at(0x6040)) !=
+    if (pdo::read_u16(domain.bytes.data() + offset.at(0x6040)) !=
             (inhibited ? 0 : 15) ||
-        EC_READ_S32(domain.bytes.data() + offset.at(0x60ff)) !=
+        pdo::read_s32(domain.bytes.data() + offset.at(0x60ff)) !=
             (inhibited ? 0 : (i % 2 ? -500 : 500)) ||
-        EC_READ_S16(&encoded_torque) != torque_offset)
+        pdo::read_s16(domain.bytes.data() + offset.at(0x60b2)) != torque_offset)
       return 6;
   }
   if (inhibited) {
@@ -297,7 +295,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
           return 14;
         read_cycle();
         hw.write(rclcpp::Time(0), period);
-        if (EC_READ_S32(target) != std::lround(1000 * slope * rate))
+        if (pdo::read_s32(target) != std::lround(1000 * slope * rate))
           return 15;
       }
       if (hw.perform_command_mode_switch({angle}, {angular_rate}) != Result::OK ||
@@ -305,17 +303,17 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
         return 16;
       read_cycle();
       hw.write(rclcpp::Time(0), period);
-      if (EC_READ_S32(target) != std::lround(2000 * model.forward(-.01).position) ||
-          EC_READ_S32(target) <= 0)
+      if (pdo::read_s32(target) != std::lround(2000 * model.forward(-.01).position) ||
+          pdo::read_s32(target) <= 0)
         return 17;
       // A discontinuity can invalidate the encoder reference even with a
       // complete working counter and operation-enabled drive feedback.
       auto *encoder = domain.bytes.data() + slaves[0].offsets.at(0x6064);
-      EC_WRITE_S32(encoder, 20);
+      pdo::write_s32(encoder, 20);
       read_cycle();
       if (pitch_state(2) != 0)
         return 21;
-      EC_WRITE_S32(encoder, 50);
+      pdo::write_s32(encoder, 50);
       read_cycle();
       if (pitch_state(2) != 0)
         return 22;
@@ -325,8 +323,8 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
       hw.write(rclcpp::Time(0), period);
       read_cycle();
       if (pitch_state(2) != 1 || !(pitch_state(1) > 0.) ||
-          EC_READ_U16(domain.bytes.data() + slaves[0].offsets.at(0x6040)) != 0 ||
-          EC_READ_S32(domain.bytes.data() + slaves[0].offsets.at(0x60ff)) != 0)
+          pdo::read_u16(domain.bytes.data() + slaves[0].offsets.at(0x6040)) != 0 ||
+          pdo::read_s32(domain.bytes.data() + slaves[0].offsets.at(0x60ff)) != 0)
         return 29;
     }
   }
@@ -353,7 +351,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
       return 26;
     hw.write(rclcpp::Time(0), period);
     const auto target = [&](unsigned i) {
-      return EC_READ_S32(domain.bytes.data() + slaves[i].offsets.at(0x60ff));
+      return pdo::read_s32(domain.bytes.data() + slaves[i].offsets.at(0x60ff));
     };
     if (inhibited ? (target(1) != 0 || target(2) != 0)
                   : (target(1) <= 0 || target(1) != target(2)))
@@ -366,7 +364,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
       if (rate == states.end() || !(rate->get_optional().value_or(0.) > 0.))
         return 30;
     } else {
-      EC_WRITE_S32(domain.bytes.data() + slaves[1].offsets.at(0x6064), 54);
+      pdo::write_s32(domain.bytes.data() + slaves[1].offsets.at(0x6064), 54);
       read_cycle();
       hw.write(rclcpp::Time(0), period);
       const auto separation = std::find_if(
@@ -388,7 +386,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
   std::this_thread::sleep_until(tick() + std::chrono::milliseconds(1));
   hw.write(rclcpp::Time(0), period);
   if (reference_ns < application_ns + 1000000 ||
-      EC_READ_U16(domain.bytes.data() + slaves[0].offsets.at(0x6040)) !=
+      pdo::read_u16(domain.bytes.data() + slaves[0].offsets.at(0x6040)) !=
           (inhibited ? 0 : riser_hardware::kShutdownWord))
     return 32;
   complete = false;
@@ -398,7 +396,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
       hw.prepare_command_mode_switch({angular_rate}, {angle}) != Result::ERROR)
     return 18;
   for (unsigned i = 0; i < enabled; ++i)
-    if (EC_READ_S32(domain.bytes.data() + slaves[i].offsets.at(0x60ff)) != 0)
+    if (pdo::read_s32(domain.bytes.data() + slaves[i].offsets.at(0x60ff)) != 0)
       return 7;
   if (hw.on_deactivate(state) != Callback::SUCCESS ||
       hw.on_cleanup(state) != Callback::SUCCESS)
@@ -464,8 +462,12 @@ int main(int argc, char **argv) {
   elm.domain = &domain;
   elm.slave = &slaves[0];
   elm.data = domain.bytes.data();
-  elm.status = {0, 8, 16};
-  elm.sample = {4, 12, 20};
+  elm.status = {1, 9, 17};
+  elm.sample = {5, 13, 21};
+  elm.timestamp_lo = 25;
+  elm.timestamp_hi = 29;
+  pdo::write_u32(domain.bytes.data() + elm.timestamp_lo, 0xfedcba98);
+  pdo::write_u32(domain.bytes.data() + elm.timestamp_hi, 0x76543210);
   elm.uv_per_v_per_count = {.5, .25, 2.};
   elm.matrix[0][3] = 2.;
   elm.matrix[1][1] = 1.;
@@ -474,22 +476,23 @@ int main(int argc, char **argv) {
   elm.matrix[4][0] = 7.; // Unwired Fx input is zero.
   complete = true;
   for (unsigned i = 0; i < elm.sample.size(); ++i) {
-    EC_WRITE_U16(domain.bytes.data() + elm.status[i], 1);
-    EC_WRITE_S32(domain.bytes.data() + elm.sample[i], -10 + static_cast<int>(i));
+    pdo::write_u16(domain.bytes.data() + elm.status[i], 1);
+    pdo::write_s32(domain.bytes.data() + elm.sample[i], -10 + static_cast<int>(i));
   }
   elm.read(true, true);
   for (const auto offset : elm.status)
-    EC_WRITE_U16(domain.bytes.data() + offset, 0x5001); // Counter and diagnostic notice.
+    pdo::write_u16(domain.bytes.data() + offset, 0x5001); // Counter and diagnostic notice.
   elm.read(true, true);
   if (elm.valid != 1 || elm.counter_delta[0] != 1 ||
+      elm.timestamp.lo != 0xfedcba98 || elm.timestamp.hi != 0x76543210 ||
       elm.left != std::array<double, 6>{-10, -16, -2.25, -5, 0, 0})
     return 9;
   elm.read(true, true);
   if (elm.valid != 0 || elm.counter_delta[1] != 0)
     return 10;
   for (const auto offset : elm.status)
-    EC_WRITE_U16(domain.bytes.data() + offset, 0x9001);
-  EC_WRITE_U16(domain.bytes.data() + elm.status[2], 0x9201); // X3 underrange.
+    pdo::write_u16(domain.bytes.data() + offset, 0x9001);
+  pdo::write_u16(domain.bytes.data() + elm.status[2], 0x9201); // X3 underrange.
   elm.read(true, true);
   if (elm.valid != 0 || elm.headers[2] != 0x9201)
     return 19;

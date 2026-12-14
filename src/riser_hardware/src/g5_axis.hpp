@@ -1,10 +1,10 @@
 #pragma once
+#include "pdo_access.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cinttypes>
 #include <cmath>
-#include <cstring>
 #include <ecrt.h>
 #include <hardware_interface/handle.hpp>
 #include <rclcpp/logging.hpp>
@@ -105,20 +105,20 @@ struct G5Axis {
         io_ok && domain.wc_state == EC_WC_COMPLETE && slave.operational;
     feedback_valid = healthy;
     if (healthy) {
-      position_ = EC_READ_S32(data_ + pos_) / position_scale_;
-      velocity_ = EC_READ_S32(data_ + vel_) / velocity_scale_;
-      const uint32_t inputs = EC_READ_U32(data_ + dio_);
+      position_ = pdo::read_s32(data_ + pos_) / position_scale_;
+      velocity_ = pdo::read_s32(data_ + vel_) / velocity_scale_;
+      const uint32_t inputs = pdo::read_u32(data_ + dio_);
       reverse_limit_ = (inputs & (1u << 0)) != 0; // NOT, CN1 pin 8
       forward_limit_ = (inputs & (1u << 1)) != 0; // POT, CN1 pin 7
       digital_inputs = inputs;
-      torque_raw = EC_READ_S16(data_ + torque_offset);
+      torque_raw = pdo::read_s16(data_ + torque_offset);
       torque_nm = torque_raw * rated_torque / 1000.;
-      fault_code = EC_READ_U16(data_ + fault_offset);
-      statusword = EC_READ_U16(data_ + sw_);
+      fault_code = pdo::read_u16(data_ + fault_offset);
+      statusword = pdo::read_u16(data_ + sw_);
       operating_mode = EC_READ_S8(data_ + display_);
     }
     const Feedback feedback{healthy, position_, velocity_,
-                            EC_READ_U16(data_ + sw_),
+                            pdo::read_u16(data_ + sw_),
                             EC_READ_S8(data_ + display_)};
     if (commissioning_disabled_) {
       if (slave.operational) {
@@ -139,7 +139,7 @@ struct G5Axis {
         if (healthy) {
           stats_.enabled += (feedback.status & 0x0004) != 0;
           stats_.faulted += (feedback.status & 0x0008) != 0;
-          const auto position = EC_READ_S32(data_ + pos_);
+          const auto position = pdo::read_s32(data_ + pos_);
           stats_.min_position = std::min(stats_.min_position, position);
           stats_.max_position = std::max(stats_.max_position, position);
         }
@@ -172,14 +172,6 @@ struct G5Axis {
     host_fault = guard_.reason();
   }
 
-  void write_torque_offset(uint8_t *data,
-                           int16_t torque_offset_permille) const {
-    // The packed PDO can place 0x60B2 at an odd byte offset.
-    uint16_t encoded;
-    EC_WRITE_S16(&encoded, torque_offset_permille);
-    std::memcpy(data + torque_offset_cmd_, &encoded, sizeof(encoded));
-  }
-
   void stage(uint8_t *data_, bool disabled, bool stopping, double speed_limit,
              double scale) {
     const double command = claimed_ ? command_ : 0.;
@@ -194,10 +186,10 @@ struct G5Axis {
       limit_blocked = true;
     if (disabled) {
       // The command only drives local feedback.
-      EC_WRITE_U16(data_ + cw_, 0);
-      EC_WRITE_S32(data_ + target_, 0);
+      pdo::write_u16(data_ + cw_, 0);
+      pdo::write_s32(data_ + target_, 0);
       EC_WRITE_S8(data_ + mode_, 9);
-      write_torque_offset(data_, 0);
+      pdo::write_s16(data_ + torque_offset_cmd_, 0);
       virtual_velocity =
           !stopping && ready_ == 2 && !limit_blocked && !guard_.fault()
               ? std::llround(command * scale) / scale
@@ -205,7 +197,7 @@ struct G5Axis {
       return;
     }
     const uint16_t word =
-        control_word(EC_READ_U16(data_ + sw_), enabled, guard_.fault());
+        control_word(pdo::read_u16(data_ + sw_), enabled, guard_.fault());
     const int32_t target =
         enabled && ready_ == 2 && !limit_blocked
             ? static_cast<int32_t>(std::llround(command * scale))
@@ -235,10 +227,10 @@ struct G5Axis {
             static_cast<int16_t>(std::lround(1000. * rated_fraction));
       }
     }
-    EC_WRITE_U16(data_ + cw_, word);
-    EC_WRITE_S32(data_ + target_, target);
+    pdo::write_u16(data_ + cw_, word);
+    pdo::write_s32(data_ + target_, target);
     EC_WRITE_S8(data_ + mode_, 9);
-    write_torque_offset(data_, torque_offset_permille);
+    pdo::write_s16(data_ + torque_offset_cmd_, torque_offset_permille);
   }
   template <class Binding> void export_states(std::vector<Binding> &result) {
     result.emplace_back(name, "position", &position_);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cycle_profile.hpp"
+#include "pdo_access.hpp"
 
 #include <array>
 #include <cmath>
@@ -122,13 +123,13 @@ struct Elm3604 {
       return;
     }
     if (profile && timestamp_lo >= 0 && timestamp_hi >= 0) {
-      timestamp.lo = EC_READ_U32(data + timestamp_lo);
-      timestamp.hi = EC_READ_U32(data + timestamp_hi);
+      timestamp.lo = pdo::read_u32(data + timestamp_lo);
+      timestamp.hi = pdo::read_u32(data + timestamp_hi);
     }
     bool fresh = true;
     std::array<double, 6> signals{};
     for (unsigned i = 0; i < channel_field.size(); ++i) {
-      const uint16_t header = EC_READ_U16(data + status[i]);
+      const uint16_t header = pdo::read_u16(data + status[i]);
       const int counter = header >> 14;
       if (profile) {
         headers[i] = header;
@@ -141,7 +142,7 @@ struct Elm3604 {
                (header & 0xff) == 1 && !(header & 0x2700);
       previous_counter[i] = counter;
       signals[channel_field[i]] =
-          EC_READ_S32(data + sample[i]) * uv_per_v_per_count[i];
+          pdo::read_s32(data + sample[i]) * uv_per_v_per_count[i];
     }
     for (unsigned row = 0; row < left.size(); ++row) {
       left[row] = 0;
