@@ -5,7 +5,9 @@ enabled: [bottom]
 # The EK1100 follows the drive bank. Select only the terminal PDOs in use.
 force_plates: false
 el1124_positions: [8, 9]
+# In force-plate mode, list the existing ED3078 first and the future one second.
 ed3078_positions: [6]
+elm3604_positions: [5]
 # Opt in after checking field wiring and the downstream equipment's zero state.
 ed4072_positions: [7]
 el2124_positions: [10]

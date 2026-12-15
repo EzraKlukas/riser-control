@@ -60,27 +60,40 @@ def terminal_positions(context, profile, name):
 
 def field_terminal_resources(context, profile):
     resources = []
-    for name, count in (("ed3078", 8), ("ed4072", 2), ("el2124", 4)):
-        is_input = name == "ed3078"
-        states = ["pdo_valid"]
+    for name, count in (("ed4072", 2), ("el2124", 4)):
+        states = ["pdo_valid", "output_fault"]
         commands = []
-        if not is_input:
-            states.append("output_fault")
         for i in range(1, count + 1):
-            if is_input:
-                states.extend((f"input_{i}", f"input_{i}_status", f"input_{i}_valid"))
-            elif name == "ed4072":
+            if name == "ed4072":
                 states.extend((f"output_{i}_sent_v", f"output_{i}_status"))
                 commands.append(f"output_{i}_v")
             else:
                 states.append(f"output_{i}_sent")
                 commands.append(f"output_{i}")
-        kind = "sensor" if is_input else "gpio"
         interfaces = "".join(f'<state_interface name="{key}"/>' for key in states)
         interfaces += "".join(f'<command_interface name="{key}"/>' for key in commands)
         for position in terminal_positions(context, profile, name):
-            resources.append(f'<{kind} name="{name}_{position}">{interfaces}</{kind}>')
+            resources.append(f'<gpio name="{name}_{position}">{interfaces}</gpio>')
     return resources
+
+
+def force_plate_calibration(calibration, side):
+    plate = calibration["plates"][side]
+    serial = str(plate["serial_number"])
+    matrix = calibration["bridge_calibration"]["inverse_sensitivity_si_by_serial"][serial]
+    if len(matrix) != 6 or any(len(row) != 6 for row in matrix):
+        raise ValueError(f"{side} force-plate calibration requires a 6 × 6 matrix")
+    coefficients = [value for row in matrix for value in row]
+    gains = plate["amplifier_gain_v_per_v"]
+    excitation = plate["excitation_v"]
+    if len(gains) != 6 or any(not isfinite(value) or value <= 0
+                              for value in [*gains, excitation]):
+        raise ValueError(f"{side} force plate requires six positive gains and excitation")
+    offset = plate["surface_center_to_transducer_origin_m"]
+    if len(offset) != 3 or any(not isfinite(value) for value in offset):
+        raise ValueError(f"{side} force-plate origin offset requires three finite values")
+    gain_times_excitation = [gain * excitation for gain in gains]
+    return " ".join(str(value) for value in [*coefficients, *gain_times_excitation, *offset])
 
 
 def setup(context):
@@ -172,7 +185,16 @@ def setup(context):
         "type": "riser_calibration/CalibrationController"
     }
     links, joints, resources, controllers = [], [], [], ["calibration_controller"]
+    elm_positions = []
     if backend == "real":
+        elm_positions = terminal_positions(context, profile, "elm3604")
+        if len(elm_positions) > 1:
+            raise ValueError("Select at most one ELM3604 ring position")
+        for position in elm_positions:
+            inputs = "".join(
+                f'<state_interface name="input_{i}_v"/>' for i in range(1, 5)
+            )
+            resources.append(f'<sensor name="elm3604_{position}">{inputs}</sensor>')
         positions = terminal_positions(context, profile, "el1124")
         inputs = "".join(f'<state_interface name="input_{i}"/>' for i in range(1, 5))
         for position in positions:
@@ -395,13 +417,22 @@ def setup(context):
         values["wrench_plot_decimation"] = "0"
     if wrench_enabled:
         if backend != "real":
-            raise ValueError("ELM3604 force plates require the real backend")
+            raise ValueError("Force plates require the real EtherCAT backend")
+        ed_positions = terminal_positions(context, profile, "ed3078")
+        has_plate_inputs = len(ed_positions) == 2 or (
+            len(ed_positions) == 1 and elm_positions
+        )
+        if not has_plate_inputs:
+            raise ValueError("Force plates require an ED3078 and ELM3604, or two ED3078 terminals")
+        values["force_plate_ed3078_position"] = str(ed_positions[0])
+        if len(ed_positions) == 2:
+            values["right_force_plate_ed3078_position"] = str(ed_positions[1])
         bringup_config = yaml.safe_load((config_directory / "controllers.yaml").read_text())
         for name in ("ankle_wrench", "inverted_pendulum"):
             manager_params[name] = bringup_config["controller_manager"]["ros__parameters"][name]
             config[name] = bringup_config[name]
         config["ankle_wrench"]["ros__parameters"].update(
-            read_time_interface="RiserSystem/read_time", right_plate_enabled=False,
+            read_time_interface="RiserSystem/read_time", right_plate_enabled=True,
             fixed_flat_footplate=True,
         )
         if values["profile_dir"] or values["wrench_plot_decimation"] != "0":
@@ -436,25 +467,13 @@ def setup(context):
             controllers.append("inverted_pendulum")
         calibration_file = config_directory / "force_plate_wrench_calibration.yaml"
         calibration = yaml.safe_load(calibration_file.read_text())
-        serial = str(calibration["plates"]["left"]["serial_number"])
-        bridge = calibration["bridge_calibration"]
-        matrix = bridge["inverse_sensitivity_si_by_serial"][serial]
-        if len(matrix) != 6 or any(len(row) != 6 for row in matrix):
-            raise ValueError("Left force-plate calibration requires a 6 × 6 matrix")
-        values["elm_left_matrix"] = " ".join(str(value) for row in matrix for value in row)
-        gains, excitation = bridge["msa6_gain"], bridge["msa6_excitation_v"]
-        if len(gains) != 3 or len(excitation) != 3 or any(
-            not isfinite(value) or value <= 0 for value in [*gains, *excitation]
-        ):
-            raise ValueError("MSA-6 gain and excitation need three positive values each")
-        values["elm_gain_excitation"] = " ".join(
-            str(gain * volts) for gain, volts in zip(gains, excitation)
-        )
         fields = "force.x force.y force.z torque.x torque.y torque.z live_mask valid"
         interfaces = "".join(
             f'<state_interface name="{field}"/>' for field in fields.split()
         )
-        resources.append(f'<sensor name="left_force_plate">{interfaces}</sensor>')
+        for side in ("left", "right"):
+            values[f"{side}_force_plate_calibration"] = force_plate_calibration(calibration, side)
+            resources.append(f'<sensor name="{side}_force_plate">{interfaces}</sensor>')
     manager_env = {"MALLOC_ARENA_MAX": "2"} if backend == "real" else {}
     igh_library_dir = LaunchConfiguration("igh_library_dir").perform(context)
     if backend == "real" and igh_library_dir:
@@ -603,7 +622,7 @@ def generate_launch_description():
             "commissioning_disabled", default_value="1", choices=["0", "1"]
         )
     ]
-    for terminal in ("el1124", "ed3078", "ed4072", "el2124"):
+    for terminal in ("el1124", "ed3078", "elm3604", "ed4072", "el2124"):
         args.append(DeclareLaunchArgument(
             terminal + "_positions", default_value="",
             description="Comma-separated absolute ring positions, or none. Empty uses axes_file.",

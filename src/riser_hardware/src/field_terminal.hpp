@@ -22,9 +22,9 @@ struct FieldTerminal {
   static constexpr uint32_t el2124 = 0x084c3052;
 
   struct Channel {
-    std::string value_name, status_name, valid_name, command_name, command_key;
+    std::string value_name, status_name, command_name, command_key;
     unsigned value_offset = 0, status_offset = 0, bit = 0;
-    double value = NAN, status = NAN, raw_bits = NAN, valid = 0., command = 0.;
+    double value = NAN, status = NAN, command = 0.;
     bool claimed = false;
   };
   std::string name;
@@ -43,23 +43,18 @@ struct FieldTerminal {
                 kind == FieldTerminalType::Ed4072 ? ed4072 : el2124),
         channels(kind == FieldTerminalType::Ed3078 ? 8 :
                  kind == FieldTerminalType::Ed4072 ? 2 : 4) {
+    if (!has_outputs())
+      return;
     for (size_t i = 0; i < channels.size(); ++i) {
       auto &channel = channels[i];
-      const auto n = std::to_string(i + 1);
-      if (type == FieldTerminalType::Ed3078) {
-        channel.value_name = "input_" + n;
-        channel.status_name = channel.value_name + "_status";
-        channel.valid_name = channel.value_name + "_valid";
-      } else {
-        channel.command_name = "output_" + n;
-        channel.value_name = channel.command_name + "_sent";
-        if (type == FieldTerminalType::Ed4072) {
-          channel.status_name = channel.command_name + "_status";
-          channel.command_name += "_v";
-          channel.value_name += "_v";
-        }
-        channel.command_key = name + "/" + channel.command_name;
+      channel.command_name = "output_" + std::to_string(i + 1);
+      channel.value_name = channel.command_name + "_sent";
+      if (type == FieldTerminalType::Ed4072) {
+        channel.status_name = channel.command_name + "_status";
+        channel.command_name += "_v";
+        channel.value_name += "_v";
       }
+      channel.command_key = name + "/" + channel.command_name;
     }
   }
 
@@ -97,6 +92,11 @@ struct FieldTerminal {
         channel.value_offset = register_entry(input, 0x13);
         if (channel.bit != 0 || channel.value_offset != channel.status_offset + 2)
           throw std::runtime_error("Expected ED3078 standard Real32 PDO: " + name);
+        const uint16_t settings = 0x8000 + 0x10 * i;
+        constexpr uint16_t bipolar_10v = 2;
+        if (ecrt_slave_config_sdo16(slave, settings + 0x0d, 0x11, bipolar_10v) ||
+            ecrt_slave_config_sdo8(slave, settings, 0x01, 0))
+          throw std::runtime_error("Cannot configure voltage input for " + name);
       } else if (type == FieldTerminalType::Ed4072) {
         channel.status_offset = register_entry(input, 2, &channel.bit);
         channel.value_offset = register_entry(output, 0x13);
@@ -119,8 +119,8 @@ struct FieldTerminal {
   void reset() {
     pdo_valid = output_fault = 0.;
     for (auto &channel : channels) {
-      channel.value = channel.status = channel.raw_bits = NAN;
-      channel.command = channel.valid = 0.;
+      channel.value = channel.status = NAN;
+      channel.command = 0.;
       channel.claimed = false;
     }
   }
@@ -129,10 +129,8 @@ struct FieldTerminal {
     if (has_outputs() && pdo_valid)
       output_fault = 1.;
     pdo_valid = 0.;
-    for (auto &channel : channels) {
-      channel.value = channel.status = channel.raw_bits = NAN;
-      channel.valid = 0.;
-    }
+    for (auto &channel : channels)
+      channel.value = channel.status = NAN;
   }
 
   void read(bool received) {
@@ -154,11 +152,9 @@ struct FieldTerminal {
       if (type == FieldTerminalType::Ed3078) {
         const auto raw = pdo::read_u32(data + channel.value_offset);
         const float value = std::bit_cast<float>(raw);
-        channel.raw_bits = raw;
         // Underrange, overrange, channel error and invalid TxPDO samples.
         constexpr uint16_t invalid = 0x4043;
-        channel.valid = !(word & invalid) && std::isfinite(value);
-        channel.value = channel.valid ? value : NAN;
+        channel.value = !(word & invalid) && std::isfinite(value) ? value : NAN;
       }
     }
   }
@@ -210,15 +206,14 @@ struct FieldTerminal {
   }
 
   template <class Binding> void export_states(std::vector<Binding> &result) {
+    if (!has_outputs())
+      return;
     result.emplace_back(name, "pdo_valid", &pdo_valid);
-    if (has_outputs())
-      result.emplace_back(name, "output_fault", &output_fault);
+    result.emplace_back(name, "output_fault", &output_fault);
     for (auto &channel : channels) {
       result.emplace_back(name, channel.value_name, &channel.value);
       if (!channel.status_name.empty())
         result.emplace_back(name, channel.status_name, &channel.status);
-      if (!channel.valid_name.empty())
-        result.emplace_back(name, channel.valid_name, &channel.valid);
     }
   }
 
@@ -229,18 +224,17 @@ struct FieldTerminal {
   }
 
   void bind_capture(std::vector<StateBinding> &result) const {
+    if (!has_outputs())
+      return;
     for (const auto &channel : channels) {
-      if (has_outputs()) {
-        const auto output = std::find_if(result.begin(), result.end(), [&](const auto &binding) {
-          return binding.value == &channel.value;
-        });
-        if (output != result.end())
-          output->phase = CapturePhase::Send;
-        result.emplace_back(name, channel.command_name + "_request", &channel.command,
-                            CapturePhase::Command);
-      } else {
-        result.emplace_back(name, channel.value_name + "_raw_bits", &channel.raw_bits);
-      }
+      const auto output = std::find_if(
+          result.begin(), result.end(), [&](const auto &binding) {
+            return binding.value == &channel.value;
+          });
+      if (output != result.end())
+        output->phase = CapturePhase::Send;
+      result.emplace_back(name, channel.command_name + "_request",
+                          &channel.command, CapturePhase::Command);
     }
   }
 };

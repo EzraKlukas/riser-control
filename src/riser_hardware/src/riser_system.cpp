@@ -4,6 +4,7 @@
 #include "el1124.hpp"
 #include "elm3604.hpp"
 #include "field_terminal.hpp"
+#include "force_plate.hpp"
 #include "g5_axis.hpp"
 #include "lateral_pair.hpp"
 #include "pdo_access.hpp"
@@ -114,11 +115,16 @@ class RiserSystem final : public hardware_interface::SystemInterface {
   std::atomic<bool> ml_valid_{false};
   std::atomic<unsigned> lateral_claim_{0};
   Elm3604 elm_;
+  std::string elm_name_;
+  uint32_t elm_position_ = 0;
   std::vector<El1124> digital_;
   std::vector<FieldTerminal> field_terminals_;
   El1124 *button_terminal_ = nullptr;
   bool force_plates_ = false;
-  int coupler_position_ = -1, terminal_position_ = -1;
+  ForcePlate left_plate_{"left_force_plate"}, right_plate_{"right_force_plate"};
+  const FieldTerminal *primary_plate_input_ = nullptr;
+  const FieldTerminal *secondary_plate_input_ = nullptr;
+  int coupler_position_ = -1;
   std::vector<double> excluded_discovered_;
   double position_scale_ = 0, velocity_scale_ = 0, speed_limit_ = 0;
   uint32_t cycle_ns_ = 1000000;
@@ -203,6 +209,49 @@ class RiserSystem final : public hardware_interface::SystemInterface {
            });
   }
 
+  bool add_plate_inputs() {
+    const auto add = [&](const char *key) -> const FieldTerminal * {
+      const auto position = integer(key);
+      if (position > UINT16_MAX ||
+          std::any_of(field_terminals_.begin(), field_terminals_.end(),
+                      [position](const auto &terminal) {
+                        return terminal.position == position;
+                      }))
+        throw std::invalid_argument(key);
+      return &field_terminals_.emplace_back("ed3078_" + std::to_string(position),
+                                           position, FieldTerminalType::Ed3078);
+    };
+    try {
+      // Reserve before taking addresses into the vector. No more terminals
+      // are added after the force-plate inputs.
+      field_terminals_.reserve(field_terminals_.size() + 2);
+      primary_plate_input_ = add("force_plate_ed3078_position");
+      if (info_.hardware_parameters.count("right_force_plate_ed3078_position"))
+        secondary_plate_input_ = add("right_force_plate_ed3078_position");
+      if (!secondary_plate_input_ && elm_name_.empty())
+        throw std::invalid_argument(
+            "The right force plate requires an ELM3604 or a second ED3078");
+      return true;
+    } catch (const std::exception &error) {
+      RCLCPP_ERROR(rclcpp::get_logger("riser_system"),
+                   "Force-plate input configuration: %s", error.what());
+      return false;
+    }
+  }
+
+  void read_force_plates() {
+    const auto &primary = primary_plate_input_->channels;
+    left_plate_.read({primary[0].value, primary[1].value, primary[2].value,
+                      primary[3].value, primary[4].value, primary[5].value});
+    // Both terminals use the same Fz, Mx, My, Mz order on channels 1 to 4.
+    auto right_tail = elm_.volts;
+    if (secondary_plate_input_)
+      for (size_t i = 0; i < right_tail.size(); ++i)
+        right_tail[i] = secondary_plate_input_->channels[i].value;
+    right_plate_.read({primary[6].value, primary[7].value, right_tail[0],
+                       right_tail[1], right_tail[2], right_tail[3]});
+  }
+
   bool add_field_terminal(const hardware_interface::ComponentInfo &resource,
                           FieldTerminalType type) {
     try {
@@ -235,7 +284,7 @@ class RiserSystem final : public hardware_interface::SystemInterface {
                                ", scan busy " + std::to_string(bus.scan_busy));
     std::vector<G5Identity> detected;
     std::set<uint32_t> peripherals;
-    int coupler = -1, terminal = -1;
+    int coupler = -1;
     for (unsigned i = 0; i < bus.slave_count; ++i) {
       ec_slave_info_t found{};
       if (ecrt_master_get_slave(master_, i, &found))
@@ -244,12 +293,8 @@ class RiserSystem final : public hardware_interface::SystemInterface {
       if (found.vendor_id == Elm3604::vendor) {
         if (found.product_code == Elm3604::coupler && coupler < 0)
           coupler = i;
-        if (coupler >= 0) {
+        if (coupler >= 0)
           peripherals.insert(i);
-          if (found.product_code == Elm3604::product &&
-              found.revision_number == Elm3604::revision && terminal < 0)
-            terminal = i;
-        }
       } else if (coupler >= 0) {
         throw std::runtime_error("Unexpected slave downstream of the EK1100 at " +
                                  std::to_string(i));
@@ -272,11 +317,14 @@ class RiserSystem final : public hardware_interface::SystemInterface {
     }
     validate_topology(addresses, detected, peripherals);
     // Unselected Beckhoff terminals remain outside the process image.
-    if ((force_plates_ && terminal < 0) ||
-        (elm_.domain && (coupler != coupler_position_ ||
-                         terminal != terminal_position_)))
+    if (!elm_name_.empty() &&
+        (!peripherals.count(elm_position_) ||
+         detected[elm_position_].product != Elm3604::product ||
+         detected[elm_position_].revision != Elm3604::revision ||
+         (elm_.domain && coupler != coupler_position_)))
       throw std::runtime_error(
-          "Expected the ELM3604-0002 downstream of the EK1100");
+          "Expected the ELM3604-0002 downstream of the EK1100 at ring position " +
+          std::to_string(elm_position_));
     for (const auto &input : digital_)
       if (!peripherals.count(input.position) ||
           detected[input.position].product != El1124::product)
@@ -287,7 +335,6 @@ class RiserSystem final : public hardware_interface::SystemInterface {
           detected[terminal.position].product != terminal.product)
         throw std::runtime_error("EtherCAT terminal identity mismatch: " + terminal.name);
     coupler_position_ = coupler;
-    terminal_position_ = terminal;
     for (size_t i = 0; i < info_.sensors.size(); ++i) {
       const auto &sensor = info_.sensors[i].name;
       if (!is_excluded(sensor))
@@ -301,9 +348,6 @@ class RiserSystem final : public hardware_interface::SystemInterface {
                                 !peripherals.count(found->ring);
     }
     return detected;
-  }
-  static bool is_force_plate(const std::string &name) {
-    return name == "left_force_plate" || name == "right_force_plate";
   }
   static bool is_excluded(const std::string &name) {
     return name.size() > 9 && name.ends_with("_excluded");
@@ -324,6 +368,8 @@ class RiserSystem final : public hardware_interface::SystemInterface {
     domain_ = nullptr;
     epoch_ = {};
     elm_ = {};
+    left_plate_.clear();
+    right_plate_.clear();
     for (auto &input : digital_) {
       input.domain = nullptr;
       input.slave = nullptr;
@@ -406,7 +452,7 @@ class RiserSystem final : public hardware_interface::SystemInterface {
         terminal.stage(false);
     }
     const int queued = ecrt_domain_queue(domain_);
-    const int elm_queued = force_plates_ ? ecrt_domain_queue(elm_.domain) : 0;
+    const int elm_queued = elm_.domain ? ecrt_domain_queue(elm_.domain) : 0;
     for (auto &input : digital_)
       input.queue();
     for (auto &terminal : field_terminals_)
@@ -418,9 +464,20 @@ class RiserSystem final : public hardware_interface::SystemInterface {
     if (profiling)
       send_call_offset_ns_ = offset_ns(Clock::now(), last_);
     const int sent = ecrt_master_send(master_);
-    if (sent)
+    if (sent) {
       for (auto &terminal : field_terminals_)
         terminal.lost_frame();
+      elm_.clear();
+    }
+    if (force_plates_) {
+      if (!primary_plate_input_->pdo_valid) {
+        left_plate_.clear();
+        right_plate_.clear();
+      } else if (secondary_plate_input_ ? !secondary_plate_input_->pdo_valid
+                                        : elm_queued != 0) {
+        right_plate_.clear();
+      }
+    }
     ++send_sequence_;
     if (profiling) {
       staged_sequence_ = send_sequence_;
@@ -504,7 +561,7 @@ class RiserSystem final : public hardware_interface::SystemInterface {
                             command);
       bindings.emplace_back(kMl, "command_mode_mask", &ml_claim_, sent);
     }
-    if (force_plates_) {
+    if (elm_.domain) {
       bindings.emplace_back("ethercat", "elm_wkc", &elm_.wkc);
       bindings.emplace_back("ethercat", "elm_wc_state", &elm_.wc_state);
       bindings.emplace_back("ethercat", "elm_operational", &elm_.operational);
@@ -662,11 +719,22 @@ public:
                          sensor.state_interfaces.end(),
                          [name](const auto &state) { return state.name == name; });
     };
-    bool button_alias = false;
+    bool button_alias = false, left_declared = false, right_declared = false;
     for (const auto &sensor : info.sensors) {
-      if (sensor.name.starts_with("ed3078_")) {
-        if (!add_field_terminal(sensor, FieldTerminalType::Ed3078))
+      if (sensor.name.starts_with("elm3604_")) {
+        if (!elm_name_.empty() || !sensor.command_interfaces.empty())
           return hardware_interface::CallbackReturn::ERROR;
+        try {
+          elm_position_ = parse_integer(sensor.name.substr(8));
+        } catch (const std::exception &) {
+          return hardware_interface::CallbackReturn::ERROR;
+        }
+        std::vector<hardware_interface::StateInterface> states;
+        elm_.export_states(sensor.name, states);
+        if (elm_position_ > UINT16_MAX ||
+            !matches_interfaces(states, sensor.state_interfaces))
+          return hardware_interface::CallbackReturn::ERROR;
+        elm_name_ = sensor.name;
         continue;
       }
       const bool buttons = sensor.name == El1124::button_alias;
@@ -697,8 +765,16 @@ public:
         }
         continue;
       }
-      if (is_force_plate(sensor.name)) {
-        force_plates_ = true;
+      if (sensor.name == left_plate_.name || sensor.name == right_plate_.name) {
+        const bool left = sensor.name == left_plate_.name;
+        auto &declared = left ? left_declared : right_declared;
+        auto &plate = left ? left_plate_ : right_plate_;
+        std::vector<hardware_interface::StateInterface> states;
+        plate.export_states(states);
+        if (declared || !sensor.command_interfaces.empty() ||
+            !matches_interfaces(states, sensor.state_interfaces))
+          return hardware_interface::CallbackReturn::ERROR;
+        declared = true;
         continue;
       }
       if (!is_excluded(sensor.name) || sensor.state_interfaces.size() != 1 ||
@@ -735,6 +811,10 @@ public:
       wrench_gpio_ = &gpio;
       wrench_capture_.assign(fields.size(), NAN);
     }
+    force_plates_ = left_declared && right_declared;
+    if (left_declared != right_declared ||
+        (force_plates_ && !add_plate_inputs()))
+      return hardware_interface::CallbackReturn::ERROR;
     std::set<std::string> joint_names;
     const std::set<std::string> supported{"bottom_motor", "top_motor",
                                           "torso_motor", "hip_motor"};
@@ -828,11 +908,14 @@ public:
       result.emplace_back(wrench_gpio_->name, "active",
                           &wrench_capture_active_);
     if (force_plates_) {
-      elm_.export_states(result);
+      left_plate_.export_states(result);
+      right_plate_.export_states(result);
       result.emplace_back(info_.name, "read_time", &read_time_s_);
       result.emplace_back(info_.name, "read_time_monotonic",
                           &read_time_monotonic_s_);
     }
+    if (!elm_name_.empty())
+      elm_.export_states(elm_name_, result);
     for (auto &input : digital_) {
       for (std::size_t i = 0; i < El1124::channels.size(); ++i)
         result.emplace_back(input.name, El1124::channels[i], &input.values[i]);
@@ -903,6 +986,12 @@ public:
           !safe_velocity(speed_limit_, speed_limit_, velocity_scale_))
         throw std::invalid_argument("identity, scaling, timing or limits");
       commissioning_disabled_ = disabled != 0;
+      if (force_plates_)
+        for (auto *plate : {&left_plate_, &right_plate_}) {
+          const auto key = plate->name + "_calibration";
+          if (!plate->configure(info_.hardware_parameters.at(key)))
+            throw std::invalid_argument("Invalid " + key);
+        }
       for (auto &pitch : pitch_joints_) {
         if (!pitch.declared)
           continue;
@@ -1007,14 +1096,11 @@ public:
           throw std::runtime_error("Slave configuration failed: " + a.name);
         a.configure_pdos(domain_, cycle_ns_, shift);
       }
-      if (force_plates_ &&
+      if (!elm_name_.empty() &&
           (cycle_ns_ != Elm3604::cycle_ns ||
            !ecrt_master_slave_config(master_, 0, coupler_position_,
                                      Elm3604::vendor, Elm3604::coupler) ||
-           !elm_.configure(master_, terminal_position_,
-                           info_.hardware_parameters.at("elm_left_matrix"),
-                           info_.hardware_parameters.at("elm_gain_excitation"),
-                           elm_shift, capture)))
+           !elm_.configure(master_, elm_position_, elm_shift, capture)))
         throw std::runtime_error("Cannot configure the ELM3604 input domain");
       for (auto &input : digital_)
         input.configure(master_, Elm3604::vendor);
@@ -1028,9 +1114,9 @@ public:
       for (auto &terminal : field_terminals_)
         if (!(terminal.data = ecrt_domain_data(terminal.domain)))
           throw std::runtime_error("Missing process data for " + terminal.name);
-      if (force_plates_ && !(elm_.data = ecrt_domain_data(elm_.domain)))
+      if (elm_.domain && !(elm_.data = ecrt_domain_data(elm_.domain)))
         throw std::runtime_error("Missing ELM3604 process data");
-      if (capture && force_plates_ &&
+      if (capture && elm_.domain &&
           (elm_.timestamp_lo < 0 || elm_.timestamp_hi < 0))
         RCLCPP_WARN(rclcpp::get_logger("riser_system"),
                     "ELM SM3 does not provide both 0x6005 timestamp words");
@@ -1100,6 +1186,8 @@ public:
       send(true);
     shutdown_confirmed_ = false;
     elm_.clear();
+    left_plate_.clear();
+    right_plate_.clear();
     for (auto &input : digital_)
       input.clear();
     for (auto &terminal : field_terminals_)
@@ -1276,10 +1364,12 @@ public:
     for (auto &input : digital_)
       input.read(!receive_result);
     for (auto &terminal : field_terminals_)
-      terminal.read(!receive_result);
-    if (force_plates_) {
+      terminal.read(!receive_result && (terminal.has_outputs() || !time_result));
+    if (elm_.domain)
       elm_.read(!time_result && !receive_result, profiling);
-      if (elm_.valid) {
+    if (force_plates_) {
+      read_force_plates();
+      if (left_plate_.valid && right_plate_.valid) {
         read_time_s_ = acquired.seconds();
         read_time_monotonic_s_ =
             std::chrono::duration<double>(now.time_since_epoch()).count();

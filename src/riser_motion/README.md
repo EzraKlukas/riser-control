@@ -46,8 +46,9 @@ ros2 run riser_motion g5_console --ssh-host riserms
 ```
 
 Run the console on the laptop. Set `force_plates:=true` for wrench acquisition.
-The ELM3604 supplies real wrench feedback;
-tare and weighing assume the footplate is flat. The lateral-only launch
+The ED3078 and ELM3604 supply both physical plate wrenches with the
+[configured wiring](../riser_bringup/config/README.md#ankle-wrench).
+Tare and weighing assume the footplate is flat. The lateral-only launch
 selects ML automatically. For AP footplate operation, select bottom and use
 `pendulum_mode:=footplate`. Only fitted, commissioned axes should be selected.
 The driver checks the identity of every connected drive, including excluded
@@ -265,9 +266,8 @@ Omitting `profile_dir` disables full-rate capture. Omitting
 `capture_on_start:=false` starts capture at launch for startup profiling.
 The recorder sizes its preallocated queue to the field list at capture start.
 It records the configured drive and terminal PDO fields, including all four
-raw ELM3604 sample and status words when the ELM is selected. The fourth
-channel is recorded separately from the three-channel wrench calculation.
-ED3078 data includes both the interpreted value and the raw Real32 bits.
+raw ELM3604 sample and status words when the ELM is selected. The capture
+includes both calibrated plate wrenches when force-plate acquisition is enabled.
 The ED4072 and EL2124 are at ring positions 7 and 10 and require explicit
 selection for cyclic capture. The EK1100 has no application PDO fields.
 Terminal field power determines the electrical signals independently of

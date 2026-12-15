@@ -19,8 +19,8 @@ struct ec_slave_config {
 namespace {
 ec_master master;
 ec_domain domain;
-std::array<ec_domain, 5> terminal_domains;
-std::array<ec_slave_config, 11> slaves;
+std::array<ec_domain, 7> terminal_domains;
+std::array<ec_slave_config, 12> slaves;
 unsigned count = 0, domains_created = 0;
 bool complete = true;
 uint64_t application_ns = 0, reference_ns = 0;
@@ -51,7 +51,7 @@ int ecrt_master_get_slave(ec_master_t *, uint16_t index,
     info->product_code = std::array{
         riser_hardware::Elm3604::coupler, riser_hardware::Elm3604::product,
         0x0c061052u, 0x0fe81052u, riser_hardware::El1124::product,
-        riser_hardware::El1124::product, 0x084c3052u}[index - 4];
+        riser_hardware::El1124::product, 0x084c3052u, 0x0c061052u}[index - 4];
     if (index == 5)
       info->revision_number = riser_hardware::Elm3604::revision;
   }
@@ -69,8 +69,6 @@ ec_slave_config_t *ecrt_master_slave_config(ec_master_t *, uint16_t alias,
   ec_slave_info_t identity{};
   if (alias || ecrt_master_get_slave(nullptr, index, &identity) ||
       identity.vendor_id != vendor || identity.product_code != product)
-    return nullptr;
-  if (index == 4 || index == 5)
     return nullptr;
   slaves[index].base = index * 64;
   return &slaves[index];
@@ -92,12 +90,18 @@ int ecrt_slave_config_pdos(ec_slave_config_t *sc, unsigned,
 int ecrt_slave_config_reg_pdo_entry(ec_slave_config_t *sc, uint16_t index,
                                     uint8_t sub, ec_domain_t *, unsigned *bit) {
   const unsigned position = sc->base / 64;
+  if (position == 5 && sub == 1 && !bit && index >= 0x6000 && index <= 0x6031) {
+    const auto entry = index - 0x6000;
+    if (entry % 16 <= 1)
+      return entry / 16 * 8 + entry % 16 * 4;
+  }
   if ((position == 8 || position == 9) && sub == 1 && bit && index >= 0x6000 &&
       index <= 0x6030 && index % 16 == 0) {
     *bit = (index - 0x6000) / 16;
     return 0;
   }
-  if (position == 6 && index >= 0x6000 && index <= 0x6070 && index % 16 == 0) {
+  if ((position == 6 || position == 11) && index >= 0x6000 &&
+      index <= 0x6070 && index % 16 == 0) {
     const int byte = (index - 0x6000) / 16 * 6;
     if (sub == 1 && bit) {
       *bit = 0;
@@ -123,8 +127,10 @@ int ecrt_slave_config_reg_pdo_entry(ec_slave_config_t *sc, uint16_t index,
              ? -1
              : static_cast<int>(sc->offsets.at(index));
 }
-int ecrt_slave_config_dc(ec_slave_config_t *, uint16_t assign, uint32_t cycle,
+int ecrt_slave_config_dc(ec_slave_config_t *sc, uint16_t assign, uint32_t cycle,
                          int32_t shift, uint32_t, int32_t) {
+  if (sc->base == 5 * 64)
+    return assign == 0x0700 && cycle == 1000000 && shift == 0 ? 0 : -1;
   return assign == 0x0300 && cycle == 1000000 && shift == 650000 ? 0 : -1;
 }
 int ecrt_master_activate(ec_master_t *) {
@@ -175,7 +181,8 @@ int ecrt_slave_config_watchdog(ec_slave_config_t *, uint16_t divider, uint16_t i
   return divider == 2498 && intervals == 1000 ? 0 : -1;
 }
 
-int exercise(unsigned enabled, bool inhibited, bool calibrated) {
+int exercise(unsigned enabled, bool inhibited, bool calibrated,
+             bool second_ed = false) {
   using Callback = hardware_interface::CallbackReturn;
   using Result = hardware_interface::return_type;
   hardware_interface::HardwareComponentInterfaceParams params;
@@ -281,13 +288,9 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
       terminal.export_commands(commands);
       add(resource.state_interfaces, states);
       add(resource.command_interfaces, commands);
-      if (terminal.has_outputs())
-        info.gpios.push_back(resource);
-      else
-        info.sensors.push_back(resource);
+      info.gpios.push_back(resource);
     };
     using Field = riser_hardware::FieldTerminalType;
-    add_terminal("ed3078_6", 6, Field::Ed3078);
     add_terminal("ed4072_7", 7, Field::Ed4072);
     add_terminal("el2124_10", 10, Field::El2124);
     const auto add_input = [&](const std::string &name, const auto &channels,
@@ -306,6 +309,26 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
       info.sensors.push_back(sensor);
     };
     using Input = riser_hardware::El1124;
+    add_input("elm3604_5", riser_hardware::Elm3604::fields, false);
+    using Plate = riser_hardware::ForcePlate;
+    for (const char *name : {"left_force_plate", "right_force_plate"}) {
+      add_input(name, Plate::fields, false);
+      for (const char *field : {"live_mask", "valid"}) {
+        hardware_interface::InterfaceInfo iface;
+        iface.name = field;
+        info.sensors.back().state_interfaces.push_back(iface);
+      }
+    }
+    const std::string identity_rows =
+        "0 1 0 0 0 0  0 0 1 0 0 0  0 0 0 1 0 0  0 0 0 0 1 0  0 0 0 0 0 1 ";
+    const std::string unit_scales = " 1e6 1e6 1e6 1e6 1e6 1e6 ";
+    parameters["left_force_plate_calibration"] =
+        "1 0 0 0 0 .5 " + identity_rows + unit_scales + "0 0 .01";
+    parameters["right_force_plate_calibration"] =
+        "1 0 0 0 0 0 " + identity_rows + unit_scales + "0 0 0";
+    parameters["force_plate_ed3078_position"] = "6";
+    if (second_ed)
+      parameters["right_force_plate_ed3078_position"] = "11";
     add_input("el1124_8", Input::channels, true);
     add_input("el1124_9", Input::channels, true);
     add_input("digital_inputs", Input::buttons, false);
@@ -329,7 +352,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
     auto &joints = top_only.hardware_info.joints;
     std::erase_if(joints, [](const auto &joint) { return joint.name != "top_motor"; });
     riser_hardware::RiserSystem top_hardware;
-    count = slaves.size();
+    count = slaves.size() - !second_ed;
     if (top_hardware.on_init(top_only) != Callback::SUCCESS ||
         top_hardware.on_configure(state) == Callback::SUCCESS ||
         domains_created != 0)
@@ -340,7 +363,7 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
   count = enabled - 1;
   if (hw.on_configure(state) == Callback::SUCCESS)
     return 2;
-  count = enabled == 4 ? slaves.size() : enabled;
+  count = enabled == 4 ? slaves.size() - !second_ed : enabled;
   if (hw.on_configure(state) != Callback::SUCCESS ||
       hw.on_activate(state) != Callback::SUCCESS)
     return 3;
@@ -387,10 +410,8 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
       return 5;
   }
   complete = true;
-  terminal_domains[0].bytes[0] = 0x01;
-  terminal_domains[1].bytes[0] = 0x08;
-  pdo::write_u32(terminal_domains[2].bytes.data() + 2, std::bit_cast<uint32_t>(-2.5f));
-  pdo::write_u16(terminal_domains[2].bytes.data() + 7 * 6, 0x4000);
+  terminal_domains[1].bytes[0] = 0x01;
+  terminal_domains[2].bytes[0] = 0x08;
   pdo::write_u16(terminal_domains[3].bytes.data() + 8, 0);
   read_cycle();
   hw.write(rclcpp::Time(0), period);
@@ -404,10 +425,6 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
        state_value("el1124_8/input_4") != 0. ||
        state_value("el1124_9/input_4") != 1. ||
        state_value("digital_inputs/button_1") != 1. ||
-       state_value("ed3078_6/input_1") != -2.5 ||
-       state_value("ed3078_6/input_8_status") != 0x4000 ||
-       state_value("ed3078_6/input_8_valid") != 0. ||
-       !std::isnan(state_value("ed3078_6/input_8")) ||
        state_value("backboard_pitch/valid") != 0. ||
        hw.prepare_command_mode_switch({"backboard_pitch/velocity"}, keys) != Result::ERROR ||
        (inhibited && !std::isnan(state_value("top_motor/torque_nm")))))
@@ -424,6 +441,72 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
       return 6;
   }
   if (enabled == 4) {
+    auto *elm_data = terminal_domains[0].bytes.data();
+    auto *primary_data = terminal_domains[5].bytes.data();
+    auto *secondary_data = terminal_domains[6].bytes.data();
+    const std::array counts{-1000, 2000, -3000, 4000};
+    const std::array second_volts{3.5f, -4.5f, 5.5f, -6.5f};
+    for (size_t i = 0; i < counts.size(); ++i) {
+      pdo::write_u16(elm_data + i * 8, 1);
+      pdo::write_s32(elm_data + i * 8 + 4, counts[i]);
+      pdo::write_u32(secondary_data + i * 6 + 2,
+                     std::bit_cast<uint32_t>(second_volts[i]));
+    }
+    for (size_t i = 0; i < 8; ++i) {
+      pdo::write_u16(primary_data + i * 6, 0);
+      pdo::write_u32(primary_data + i * 6 + 2,
+                     std::bit_cast<uint32_t>(static_cast<float>(i + 1)));
+    }
+    read_cycle();
+    for (size_t i = 0; i < counts.size(); ++i)
+      pdo::write_u16(elm_data + i * 8, 0x4001);
+    read_cycle();
+    const auto near = [](double value, double expected) {
+      return std::abs(value - expected) < 1e-12;
+    };
+    if (std::any_of(states.begin(), states.end(), [](const auto &interface) {
+          return interface.get_name().starts_with("ed3078_");
+        }) ||
+        state_value("left_force_plate/live_mask") != 63. ||
+        state_value("right_force_plate/live_mask") != 63. ||
+        state_value("left_force_plate/valid") != 1. ||
+        state_value("right_force_plate/valid") != 1. ||
+        !std::isfinite(state_value("G5Test/read_time")))
+      return 42;
+    const std::array left{4., 2., 3., 3.98, 5.04, 6.};
+    for (size_t i = 0; i < left.size(); ++i)
+      if (!near(state_value(std::string("left_force_plate/") +
+                            riser_hardware::ForcePlate::fields[i]), left[i]))
+        return 43;
+    if (!near(state_value("right_force_plate/force.x"), 7.) ||
+        !near(state_value("right_force_plate/force.y"), 8.))
+      return 44;
+    for (size_t i = 0; i < counts.size(); ++i) {
+      const auto volts = counts[i] * 1.28e-6;
+      if (!near(state_value(std::string("elm3604_5/") +
+                            riser_hardware::Elm3604::fields[i]), volts) ||
+          !near(state_value(std::string("right_force_plate/") +
+                            riser_hardware::ForcePlate::fields[i + 2]),
+                second_ed ? second_volts[i] : volts))
+        return 44;
+      pdo::write_u16(elm_data + i * 8, 0x8001);
+    }
+    pdo::write_u16(elm_data + 3 * 8, 0x8201); // ELM channel 4 underrange.
+    read_cycle();
+    if (state_value("left_force_plate/valid") != 1. ||
+        state_value("right_force_plate/valid") != second_ed ||
+        !std::isnan(state_value("elm3604_5/input_4_v")) ||
+        !near(state_value("elm3604_5/input_3_v"), -.00384))
+      return 45;
+    for (size_t i = 0; i < counts.size(); ++i)
+      pdo::write_u16(elm_data + i * 8, 0xc001);
+    pdo::write_u16(primary_data + 7 * 6, 0x4000);
+    read_cycle();
+    if (state_value("left_force_plate/valid") != 1. ||
+        state_value("right_force_plate/valid") != 0. ||
+        !std::isnan(state_value("right_force_plate/force.y")))
+      return 46;
+
     const std::vector<std::string> gpio_keys{"ed4072_7/output_1_v", "el2124_10/output_4"};
     if (hw.perform_command_mode_switch(gpio_keys, {}) != Result::OK ||
         !set_command(gpio_keys[0], -3.5) || !set_command(gpio_keys[1], 1.))
@@ -639,6 +722,8 @@ int main(int argc, char **argv) {
         if (result)
           return result;
       }
+  if (const int result = exercise(4, true, false, true))
+    return result;
   riser_hardware::G5Axis torso, hip;
   riser_hardware::LateralPair ml;
   ml.axes = {&torso, &hip};
@@ -692,12 +777,6 @@ int main(int argc, char **argv) {
   elm.timestamp_hi = 29;
   pdo::write_u32(domain.bytes.data() + elm.timestamp_lo, 0xfedcba98);
   pdo::write_u32(domain.bytes.data() + elm.timestamp_hi, 0x76543210);
-  elm.uv_per_v_per_count = {.5, .25, 2.};
-  elm.matrix[0][3] = 2.;
-  elm.matrix[1][1] = 1.;
-  elm.matrix[2][2] = 1.;
-  elm.matrix[3][3] = 1.;
-  elm.matrix[4][0] = 7.; // Unwired Fx input is zero.
   complete = true;
   for (unsigned i = 0; i < elm.sample.size(); ++i) {
     pdo::write_u16(domain.bytes.data() + elm.status[i], 1);
@@ -707,19 +786,19 @@ int main(int argc, char **argv) {
   for (const auto offset : elm.status)
     pdo::write_u16(domain.bytes.data() + offset, 0x5001); // Counter and diagnostic notice.
   elm.read(true, true);
-  if (elm.valid != 1 || elm.counter_delta[0] != 1 ||
+  if (elm.counter_delta[0] != 1 ||
       elm.raw_counts[3] != -7 || elm.headers[3] != 0x5001 ||
       elm.timestamp.lo != 0xfedcba98 || elm.timestamp.hi != 0x76543210 ||
-      elm.left != std::array<double, 6>{-10, -16, -2.25, -5, 0, 0})
+      elm.volts[0] != -10 * 1.28e-6 || elm.volts[3] != -7 * 1.28e-6)
     return 9;
   elm.read(true, true);
-  if (elm.valid != 0 || elm.counter_delta[1] != 0)
+  if (!std::isnan(elm.volts[1]) || elm.counter_delta[1] != 0)
     return 10;
   for (const auto offset : elm.status)
     pdo::write_u16(domain.bytes.data() + offset, 0x9001);
   pdo::write_u16(domain.bytes.data() + elm.status[2], 0x9201); // X3 underrange.
   elm.read(true, true);
-  if (elm.valid != 0 || elm.headers[2] != 0x9201)
+  if (!std::isnan(elm.volts[2]) || elm.headers[2] != 0x9201)
     return 19;
   riser_hardware::El1124 digital;
   digital.domain = &domain;

@@ -5,7 +5,7 @@
 | `axes.yaml` | EtherCAT drive identities, slave selection, scaling, travel, speed, and separation limits. |
 | `control_coordinates.json` | Public joint order, lateral mapping, operating limits, servo gains and physical-state publication rate. |
 | `controllers.yaml` | Controller types, interfaces, wrench geometry/transforms/gains and controller-manager update rate. |
-| `force_plate_wrench_calibration.yaml` | Factory calibration and transducer offsets for physical bridge signals; reference data, not a ROS parameter file. |
+| `force_plate_wrench_calibration.yaml` | Factory matrices, amplifier gains, excitation voltages, and transducer offsets used by the EtherCAT backend. |
 | `force_plate_bridge.yaml` | Gazebo-to-ROS force-sensor topic and message mappings. |
 | `riser.rviz` | RViz display settings for `view.launch.py`. |
 
@@ -21,8 +21,8 @@ The 2026-12-14 inventory on riserms found this ring order.
 | 0–2 | KN04L-ECT | `bottom_motor`, `hip_motor`, `torso_motor` |
 | 3 | KN15H-ECT, product `0x0000000a`, serial `0x10040034` | `top_motor` |
 | 4 | EK1100 | Coupler, discovered automatically |
-| 5 | ELM3604-0002 | Left force plate, selected by `force_plates` |
-| 6 | ED3078 | `ed3078_6` |
+| 5 | ELM3604-0002 | `elm3604_5` analog inputs |
+| 6 | ED3078 | Force-plate acquisition |
 | 7 | ED4072 | `ed4072_7`, optional |
 | 8–9 | EL1124 | `el1124_8`, `el1124_9` |
 | 10 | EL2124 | `el2124_10`, optional |
@@ -35,23 +35,25 @@ Set `enabled`, `force_plates`, and the terminal position lists in `axes.yaml`, o
 alternate file with `axes_file:=/path/to/axes.yaml`. The CLI overrides these
 settings with `enabled_axes:=bottom,hip,torso,top` (or `all`),
 `force_plates:=true|false`, and the terminal-specific overrides
-`el1124_positions:=8,9`, `ed3078_positions:=6`, `ed4072_positions:=7`,
+`el1124_positions:=8,9`, `ed3078_positions:=6`, `elm3604_positions:=5`, `ed4072_positions:=7`,
 and `el2124_positions:=10`. Use `none` to omit that terminal type.
 Drive exclusions keep the matching physical slot out of the PDO configuration.
 Each selected EL1124 publishes `input_1`–`input_4` and `pdo_valid`. The setting
 `button_el1124_position` assigns the legacy `digital_inputs/button_1`–`button_4`
 alias when that terminal is selected.
 
-The ED3078 publishes `input_1`–`input_8` in the engineering units configured
-on the terminal, with `_status`, `_valid`, and terminal-level `pdo_valid`
-feedback. The ED4072 uses bipolar ±10 V and exposes `output_1_v` and
+The ELM3604 exposes `elm3604_5/input_1_v` through `input_4_v` independently
+of force-plate acquisition. Invalid or stale input samples read as NaN.
+The ED3078 is used internally in bipolar ±10 V Real32 mode when
+`force_plates:=true`. [ED3078 PDO settings](https://infosys.beckhoff.com/content/1031/ed307x/21577162251.html)
+
+The ED4072 uses bipolar ±10 V and exposes `output_1_v` and
 `output_2_v` commands, sent setpoints, and channel status. The EL2124
 exposes `output_1`–`output_4` commands accepting 0 and 1, with sent setpoints.
 Both output modules start excluded. Verify the field wiring and the effect of
 a zero command before selecting either output module. When selected, they
 send zero in the commissioning-inhibited mode or on unclaimed channels. Output
 faults latch zero until hardware reactivation. Both use the process-data watchdog.
-[ED3078 input data](https://infosys.beckhoff.com/content/1031/ed307x/21544795147.html)
 [ED4072 configuration and watchdog](https://infosys.beckhoff.com/content/1033/ed407x/19718402187.html?id=8081389730928412213)
 
 Before running top with `commissioning_disabled:=0`, enter the installed
@@ -147,8 +149,24 @@ Its inertial feedback uses acceleration delayed by one physics step. See
 
 ## Ankle wrench
 
-Gazebo uses both simulated force plates. EtherCAT uses the left plate through
-the ELM3604 when launched with `force_plates:=true`. Both use
+Gazebo uses both simulated force plates. Launch EtherCAT with
+`force_plates:=true` to use both physical plates with this wiring.
+
+| Plate | Fx | Fy | Fz | Mx | My | Mz |
+| --- | --- | --- | --- | --- | --- | --- |
+| Left | ED3078 1 | ED3078 2 | ED3078 3 | ED3078 4 | ED3078 5 | ED3078 6 |
+| Right | ED3078 7 | ED3078 8 | ELM3604 1 | ELM3604 2 | ELM3604 3 | ELM3604 4 |
+
+When the second ED3078 is installed, list its ring position second in
+`ed3078_positions` and move right Fz, Mx, My, and Mz to its channels 1–4.
+Keep the ELM3604 selected for general analog input, or use
+`elm3604_positions:=none` if it is removed.
+
+The EtherCAT backend converts both terminals' readings to volts, normalizes
+each bridge voltage using the corresponding amplifier gain and excitation,
+applies the factory matrix, and shifts moments to the plate surface center.
+The two wrenches use the `left_force_plate` and `right_force_plate` states.
+Both backends use
 `RiserSystem/read_time` and export the combined states under `ankle_wrench/`.
 Use `/ankle_wrench_plot_broadcaster/dynamic_joint_states` for 25 Hz plots.
 Use the EtherCAT cycle capture for full-rate hardware trials.

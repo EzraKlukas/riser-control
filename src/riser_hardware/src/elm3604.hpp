@@ -7,8 +7,6 @@
 #include <cmath>
 #include <cstdint>
 #include <ecrt.h>
-#include <hardware_interface/handle.hpp>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -17,41 +15,22 @@ struct Elm3604 {
   static constexpr uint32_t vendor = 2, coupler = 0x044c2c52;
   static constexpr uint32_t product = 0x50219349, revision = 0x00130002;
   static constexpr uint32_t cycle_ns = 1'000'000;
-  static constexpr std::array<const char *, 6> fields{
-      "force.x", "force.y", "force.z", "torque.x", "torque.y", "torque.z"};
-  static constexpr std::array<unsigned, 3> channel_field{3, 2, 1};
+  static constexpr std::array<const char *, 4> fields{
+      "input_1_v", "input_2_v", "input_3_v", "input_4_v"};
 
   ec_domain_t *domain = nullptr;
   ec_slave_config_t *slave = nullptr;
   const uint8_t *data = nullptr;
   std::array<unsigned, 4> status{}, sample{};
   std::array<int, 4> previous_counter{-1, -1, -1, -1};
-  std::array<double, 3> uv_per_v_per_count{};
-  std::array<std::array<double, 6>, 6> matrix{};
-  std::array<double, 6> left{};
+  std::array<double, 4> volts{NAN, NAN, NAN, NAN};
   int timestamp_lo = -1, timestamp_hi = -1;
   TimestampWords timestamp;
-  double valid = 0, left_mask = 0b001110;
   double wkc = NAN, wc_state = NAN, operational = 0;
   std::array<double, 4> headers{}, counter_delta{}, raw_counts{};
 
   bool configure(ec_master_t *master, unsigned position,
-                 const std::string &coefficients, const std::string &amplifier,
                  uint32_t sync0_shift_ns, bool capture) {
-    std::istringstream input(coefficients);
-    for (auto &row : matrix)
-      for (double &value : row)
-        if (!(input >> value) || !std::isfinite(value))
-          return false;
-    std::istringstream gains(amplifier);
-    for (double &scale : uv_per_v_per_count) {
-      double gain_times_excitation;
-      if (!(gains >> gain_times_excitation) ||
-          !std::isfinite(gain_times_excitation) || gain_times_excitation <= 0)
-        return false;
-      scale = 1.28 / gain_times_excitation; // ±10 V Extended Range, µV/count.
-    }
-
     domain = ecrt_master_create_domain(master);
     slave = ecrt_master_slave_config(master, 0, position, vendor, product);
     // Single-sample PDOs run on the bus period. A zero SYNC1 interval
@@ -63,7 +42,7 @@ struct Elm3604 {
     // Keep the fixed SM3 maps. Read bipolar amplifier outputs with IEPE bias
     // off.
     constexpr uint16_t bipolar_10v = 97;
-    for (unsigned i = 0; i < channel_field.size(); ++i) {
+    for (unsigned i = 0; i < sample.size(); ++i) {
       const uint16_t settings = 0x8000 + 16 * i;
       if (ecrt_slave_config_sdo8(slave, settings, 0x07, 0) ||
           ecrt_slave_config_sdo16(slave, settings, 0x01, bipolar_10v) ||
@@ -71,10 +50,7 @@ struct Elm3604 {
           ecrt_slave_config_sdo16(slave, settings, 0x2e, 0))
         return false;
     }
-    // The fourth channel is part of the terminal's fixed cyclic map.
-    // Capture it without changing the three-channel wrench calculation.
-    const auto channel_count = capture ? sample.size() : channel_field.size();
-    for (unsigned i = 0; i < channel_count; ++i) {
+    for (unsigned i = 0; i < sample.size(); ++i) {
       const uint16_t object = 0x6000 + 16 * i;
       const int header =
           ecrt_slave_config_reg_pdo_entry(slave, object, 1, domain, nullptr);
@@ -97,9 +73,8 @@ struct Elm3604 {
   }
 
   void clear() {
-    left.fill(0);
+    volts.fill(NAN);
     previous_counter.fill(-1);
-    valid = 0;
   }
 
   void read(bool bus_ok, bool profile) {
@@ -132,10 +107,8 @@ struct Elm3604 {
       timestamp.lo = pdo::read_u32(data + timestamp_lo);
       timestamp.hi = pdo::read_u32(data + timestamp_hi);
     }
-    bool fresh = true;
-    std::array<double, 6> signals{};
-    const auto channel_count = profile ? sample.size() : channel_field.size();
-    for (unsigned i = 0; i < channel_count; ++i) {
+    constexpr double volts_per_count = 1.28e-6; // ±10 V Extended Range.
+    for (unsigned i = 0; i < sample.size(); ++i) {
       const uint16_t header = pdo::read_u16(data + status[i]);
       const int counter = header >> 14;
       const auto counts = pdo::read_s32(data + sample[i]);
@@ -145,30 +118,20 @@ struct Elm3604 {
         if (previous_counter[i] >= 0)
           counter_delta[i] = (counter + 4 - previous_counter[i]) % 4;
       }
-      if (i >= channel_field.size()) {
-        previous_counter[i] = counter;
-        continue;
-      }
       // Bit 12 announces a new diagnostic message, independently of PDO
       // validity.
-      fresh &= previous_counter[i] >= 0 && counter != previous_counter[i] &&
-               (header & 0xff) == 1 && !(header & 0x2700);
+      const bool fresh = previous_counter[i] >= 0 &&
+                         counter != previous_counter[i] &&
+                         (header & 0xff) == 1 && !(header & 0x2700);
       previous_counter[i] = counter;
-      signals[channel_field[i]] = counts * uv_per_v_per_count[i];
+      volts[i] = fresh ? counts * volts_per_count : NAN;
     }
-    for (unsigned row = 0; row < left.size(); ++row) {
-      left[row] = 0;
-      for (unsigned col = 0; col < signals.size(); ++col)
-        left[row] += matrix[row][col] * signals[col];
-    }
-    valid = fresh;
   }
 
-  template <class Binding> void export_states(std::vector<Binding> &states) {
+  template <class Binding>
+  void export_states(const std::string &name, std::vector<Binding> &states) {
     for (unsigned i = 0; i < fields.size(); ++i)
-      states.emplace_back("left_force_plate", fields[i], &left[i]);
-    states.emplace_back("left_force_plate", "live_mask", &left_mask);
-    states.emplace_back("left_force_plate", "valid", &valid);
+      states.emplace_back(name, fields[i], &volts[i]);
   }
 };
 } // namespace riser_hardware
