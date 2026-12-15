@@ -25,7 +25,7 @@ int main() {
     return 1;
 
   logic::Inputs inputs{};
-  inputs.ankle_wrench = {30., 1., true};
+  inputs.ankle_wrench = {30., 0., 1., true};
   if (model.update(inputs, 1., 0.001).velocity_command != 0. ||
       !model.set_state(logic::PENDULUM_ACTIVE))
     return 1;
@@ -121,7 +121,7 @@ int main() {
     return 5;
   inputs = {};
   const auto delay_tick = [&](double stamp, double torque) {
-    inputs.ankle_wrench = {torque, stamp, true};
+    inputs.ankle_wrench = {torque, 0., stamp, true};
     return delayed.update(inputs, stamp, .001);
   };
   constexpr double epoch = 1796333400.;
@@ -162,7 +162,7 @@ int main() {
   ramped.apply(settings, 1.);
   if (ramped.activate() || !ramped.set_state(logic::PENDULUM_ACTIVE))
     return 6;
-  inputs.ankle_wrench = {settings.inertia, 5., true};
+  inputs.ankle_wrench = {settings.inertia, 0., 5., true};
   double rate_before = 0.;
   for (const double gain : {0., .1464466094067262, .5, .8535533905932737, 1., 1.}) {
     const auto result = ramped.update(inputs, 5., .001);
@@ -195,7 +195,7 @@ int main() {
     return 7;
 
   inputs = {};
-  inputs.ankle_wrench = {0., 6., true};
+  inputs.ankle_wrench = {0., 0., 6., true};
   const double gravity_step =
       .971 * settings.mass * settings.gravity * settings.com_height * .001 /
       settings.inertia;
@@ -247,7 +247,7 @@ int main() {
   inputs.ankle_torque_projection = -1.;
   double previous = 0.;
   const double step = .001 / settings.inertia;
-  inputs.ankle_wrench = {50., 7., true};
+  inputs.ankle_wrench = {50., 0., 7., true};
   // Digital level and expected torque at full angular gain.
   inputs.angle.position = .09;
   for (const auto row : {std::array<double, 2>{1, 0}, {0, 0}, {0, 0},
@@ -337,7 +337,7 @@ int main() {
     return 23;
 
   inputs = {};
-  inputs.ankle_wrench = {0., 8., true};
+  inputs.ankle_wrench = {0., 0., 8., true};
   const auto tick = [&](double expected_rate, double period_s = .001) {
     const auto result = switchable.update(inputs, 8., period_s);
     return !result.error &&
@@ -401,7 +401,7 @@ int main() {
   if (prediction.activate() || !prediction.set_state(logic::PENDULUM_ACTIVE))
     return 24;
   inputs = {};
-  inputs.ankle_wrench = {commanded_acceleration * settings.inertia, 9., true};
+  inputs.ankle_wrench = {commanded_acceleration * settings.inertia, 0., 9., true};
   double rate_before_prediction = 0.;
   // More than seven samples to wrap the buffer, with uneven elapsed times.
   for (const double dt : {.001, .002, .001, .003, .001, .001, .002, 0., .001}) {

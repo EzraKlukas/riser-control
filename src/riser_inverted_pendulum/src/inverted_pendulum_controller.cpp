@@ -92,8 +92,9 @@ std::size_t angle_state_count(const std::string &joint_name) {
                                   : static_cast<std::size_t>(SEPARATION_LIMIT);
 }
 
-double angle_rate_limit(const std::vector<hardware_interface::HardwareInfo> &components,
-                        const std::string &joint_name) {
+double angle_rate_limit(
+    const std::vector<hardware_interface::HardwareInfo> &components,
+    const std::string &joint_name) {
   for (const auto &component : components) {
     for (const auto &joint : component.joints) {
       if (joint.name != joint_name)
@@ -194,14 +195,16 @@ Callback InvertedPendulumController::on_init() {
               return result;
             }
             if (name == "feed_forward") {
-              if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_BOOL) {
+              if (parameter.get_type() !=
+                  rclcpp::ParameterType::PARAMETER_BOOL) {
                 result.reason = "feed_forward must be a boolean";
                 return result;
               }
               if (logic_.requested_state() != logic::HOLDING &&
                   parameter.as_bool() !=
                       get_node()->get_parameter(name).as_bool()) {
-                result.reason = "Feed-forward mode can only change while holding";
+                result.reason =
+                    "Feed-forward mode can only change while holding";
                 return result;
               }
             }
@@ -287,7 +290,7 @@ InvertedPendulumController::on_configure(const rclcpp_lifecycle::State &) {
       ankle_torque_projection_ = 1.;
     } else if (mode == "ml") {
       joint_name_ = "ml_angle";
-      ankle_torque_projection_ = 1.; // ML uses the same T_x input by design.
+      ankle_torque_projection_ = 1.;
     } else {
       throw std::invalid_argument(
           "mode must select footplate, backboard or ml");
@@ -300,7 +303,8 @@ InvertedPendulumController::on_configure(const rclcpp_lifecycle::State &) {
       return Callback::ERROR;
     }
     const auto components =
-        hardware_interface::parse_control_resources_from_urdf(get_robot_description());
+        hardware_interface::parse_control_resources_from_urdf(
+            get_robot_description());
     model_rate_ = angle_rate_limit(components, joint_name_);
     button_names_.fill({});
     for (const auto &component : components) {
@@ -309,8 +313,10 @@ InvertedPendulumController::on_configure(const rclcpp_lifecycle::State &) {
           continue;
         for (std::size_t i = 0; i < button_names_.size(); ++i) {
           const auto channel = "button_" + std::to_string(i + 1);
-          if (std::any_of(sensor.state_interfaces.begin(), sensor.state_interfaces.end(),
-                          [&](const auto &state) { return state.name == channel; }))
+          if (std::any_of(
+                  sensor.state_interfaces.begin(),
+                  sensor.state_interfaces.end(),
+                  [&](const auto &state) { return state.name == channel; }))
             button_names_[i] = sensor.name + "/" + channel;
         }
       }
@@ -320,12 +326,13 @@ InvertedPendulumController::on_configure(const rclcpp_lifecycle::State &) {
         node->get_parameter("button_cooldown_cycles").as_int();
     if (cooldown <= 0)
       throw std::invalid_argument("Button cooldown must be positive");
-    const bool button_available = !button_names_[logic::TorqueButtonIndex].empty();
-    logic_.configure_button(
-        button_available && !csv.empty() ? read_button_csv(csv)
-                                         : std::vector<double>{},
-        cooldown);
-    logic_.apply(settings, model_rate_);
+    const bool button_available =
+        !button_names_[logic::TorqueButtonIndex].empty();
+    logic_.configure_button(button_available && !csv.empty()
+                                ? read_button_csv(csv)
+                                : std::vector<double>{},
+                            cooldown);
+    apply_configuration(settings);
     // Controller manager samples these doubles after synchronous updates.
     if (!is_async()) {
       logic_.for_each_introspection_value(
@@ -454,9 +461,10 @@ Callback
 InvertedPendulumController::on_cleanup(const rclcpp_lifecycle::State &) {
   reset();
   if (!is_async()) {
-    logic_.for_each_introspection_value([this](const char *name, const double *) {
-      stats_registrations_.remove(get_name() + "." + name);
-    });
+    logic_.for_each_introspection_value(
+        [this](const char *name, const double *) {
+          stats_registrations_.remove(get_name() + "." + name);
+        });
   }
   return Callback::SUCCESS;
 }
@@ -475,6 +483,7 @@ bool InvertedPendulumController::read_torque(
   if (values[VALID] != 0. && values[VALID] != 1.)
     return false;
   sample.T_x = values[TX];
+  sample.T_y = values[TY];
   sample.sample_time_s = values[SAMPLE_TIME];
   sample.valid = values[VALID];
   return true;
@@ -523,10 +532,19 @@ void InvertedPendulumController::reset() {
   active_.store(false);
 }
 
+void InvertedPendulumController::apply_configuration(
+    logic::Configuration settings) {
+  // The configured joint determines the torque axis, including after live
+  // tuning.
+  settings.ml = joint_name_ == "ml_angle";
+  settings.ap = !settings.ml;
+  logic_.apply(settings, model_rate_);
+}
+
 void InvertedPendulumController::apply_pending_configuration() {
   if (middle_slot_.load() & Pending) {
     read_slot_ = middle_slot_.exchange(read_slot_) & ~Pending;
-    logic_.apply(configurations_[read_slot_], model_rate_);
+    apply_configuration(configurations_[read_slot_]);
   }
 }
 

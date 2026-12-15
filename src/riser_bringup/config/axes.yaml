@@ -1,9 +1,9 @@
 # Absolute bus positions and G5 identities read on riserms on 2026-12-14.
 # Verify rated torque against each installed motor nameplate before powered tests.
 # Torque coefficients are [x³, x², x, constant], from motor position in m to N·m.
-enabled: [bottom]
+enabled: [bottom,hip,torso,top]
 # The EK1100 follows the drive bank. Select only the terminal PDOs in use.
-force_plates: false
+force_plates: true
 el1124_positions: [8, 9]
 # In force-plate mode, list the existing ED3078 first and the future one second.
 ed3078_positions: [6]

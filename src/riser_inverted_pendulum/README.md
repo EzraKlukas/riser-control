@@ -1,3 +1,9 @@
+# Ankle torque input
+
+In wrench-driven balance, `ml` uses the aggregated `ankle_wrench/torque.y`.
+The pitch modes use `ankle_wrench/torque.x`. Footplate mode reverses its sign
+for toes-up pitch, and backboard mode uses its published sign.
+
 # Feed-forward mode
 
 `feed_forward` is a boolean ROS parameter. Gazebo bringup defaults to

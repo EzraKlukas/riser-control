@@ -69,7 +69,9 @@ struct Button {
 };
 
 struct TorqueSample {
-  double T_x, sample_time_s = Unavailable;
+  double T_x = Unavailable;
+  double T_y = Unavailable;
+  double sample_time_s = Unavailable;
   bool valid = false;
 };
 
@@ -176,7 +178,7 @@ struct Configuration {
   double button_torque_gain = 1.;
   bool feed_forward = false;
 
-  bool ml = true;
+  bool ml = false;
   bool ap = true;
 };
 
@@ -324,21 +326,21 @@ public:
                       PendulumState requested) {
     clear_introspection();
     UpdateResult result;
-    if (!active_ || !inputs.ankle_wrench.valid ||
-        !std::isfinite(inputs.ankle_wrench.T_x) ||
-        !std::isfinite(inputs.ankle_wrench.sample_time_s) ||
+    const Configuration &c = configuration_;
+    const auto &wrench = inputs.ankle_wrench;
+    const double torque = c.ap ? wrench.T_x : wrench.T_y;
+    if (!active_ || !wrench.valid || !std::isfinite(torque) ||
+        !std::isfinite(wrench.sample_time_s) ||
         !std::isfinite(inputs.angle.position) ||
         !std::isfinite(inputs.angle.velocity) || !std::isfinite(time_s) ||
         !std::isfinite(period_s) || period_s < 0.) {
       result.error = "Invalid state for the inverted pendulum";
       return result;
     }
-    const Configuration &c = configuration_;
-
     constexpr double soft_limit_width = 0.0174; // rad (~1 deg)
     constexpr double damping_gain = 15.0;       // 1/s
     constexpr double pi = 3.14159265358979232846;
-    store_torque(inputs.ankle_wrench, inputs.ankle_torque_projection);
+    store_torque(wrench.sample_time_s, inputs.ankle_torque_projection * torque);
     if (inputs.separation_limit && is_balancing(requested)) {
       set_state(RETURN_TO_NEUTRAL);
       requested = RETURN_TO_NEUTRAL;
@@ -380,7 +382,7 @@ public:
         omega = inputs.angle.velocity + acceleration * PredictionHorizonS;
       }
       const bool button_mode = state_ == BUTTONS;
-      double tau_x = 0.;
+      double tau = 0.;
       if (button_mode) {
         const auto &button = inputs.buttons[TorqueButtonIndex];
         if (!button.has_value()) {
@@ -392,21 +394,21 @@ public:
         const double angle_gain =
             std::min(std::abs(theta) / full_gain_angle_rad, 1.);
         const double csv_torque = button_.torque_contribution(*button);
-        tau_x = csv_torque * (c.button_torque_gain * angle_gain);
-        if (!std::isfinite(tau_x)) {
+        tau = csv_torque * (c.button_torque_gain * angle_gain);
+        if (!std::isfinite(tau)) {
           result.error = "Button torque is nonfinite";
           return result;
         }
         introspection_.button_csv_torque_nm = csv_torque;
-        introspection_.button_scaled_torque_nm = tau_x;
+        introspection_.button_scaled_torque_nm = tau;
       } else if (const auto torque = delayed_torque(c.torque_delay_ms)) {
-        tau_x = *torque;
+        tau = *torque;
       } else {
         rate_command_rad_s_ = 0.;
         break;
       }
 
-      introspection_.input_torque_nm = tau_x;
+      introspection_.input_torque_nm = tau;
 
       // Signed angular displacement beyond the permitted range.
       const double theta_b = std::clamp(theta, c.lower_pendulum_angle_rad,
@@ -427,7 +429,7 @@ public:
       // Attenuate user torque only when directed outward.
       const double torque_user =
           torque_transition_gain *
-          (excess * tau_x > 0.0 ? (1.0 - alpha) * tau_x : tau_x);
+          (excess * tau > 0.0 ? (1.0 - alpha) * tau : tau);
 
       introspection_.user_torque_nm = torque_user;
       if (button_mode)
@@ -455,7 +457,8 @@ public:
       const double viscosity = (theta != theta_b) ? 0 : c.viscosity;
       const double gravity_torque = gravity_gain * (theta - cosine_offset);
       const double viscous_resistance = viscosity * omega;
-      const double net_torque = gravity_torque - viscous_resistance + torque_out;
+      const double net_torque =
+          gravity_torque - viscous_resistance + torque_out;
       introspection_.gravity_torque_nm = gravity_torque;
       introspection_.viscous_torque_nm = -viscous_resistance;
       introspection_.net_torque_nm = net_torque;
@@ -481,7 +484,8 @@ public:
       break;
     case RETURN_TO_HOME:
     case RETURN_TO_NEUTRAL:
-      return_to_position(inputs.angle.position, inputs.angle.velocity, period_s);
+      return_to_position(inputs.angle.position, inputs.angle.velocity,
+                         period_s);
       break;
     }
 
@@ -524,17 +528,16 @@ private:
     double time_s = 0., torque = 0.;
   };
 
-  void store_torque(const TorqueSample &sample, double projection) {
-    const double torque = projection * sample.T_x;
+  void store_torque(double sample_time_s, double torque) {
     const auto capacity = torque_history_.size();
     auto &newest = torque_history_[(torque_next_ + capacity - 1) % capacity];
-    if (torque_count_ && sample.sample_time_s == newest.time_s) {
+    if (torque_count_ && sample_time_s == newest.time_s) {
       newest.torque = torque;
       return;
     }
-    if (torque_count_ && sample.sample_time_s < newest.time_s)
+    if (torque_count_ && sample_time_s < newest.time_s)
       torque_count_ = 0;
-    torque_history_[torque_next_] = {sample.sample_time_s, torque};
+    torque_history_[torque_next_] = {sample_time_s, torque};
     torque_next_ = (torque_next_ + 1) % capacity;
     torque_count_ = std::min(torque_count_ + 1, capacity);
   }

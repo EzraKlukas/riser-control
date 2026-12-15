@@ -10,15 +10,15 @@
 
 namespace riser_inverted_pendulum_controller {
 
-inline constexpr std::size_t kNumWrenchInterfaces = 3;
+inline constexpr std::size_t kNumWrenchInterfaces = 4;
 inline constexpr const char *kCommandInterface = "velocity";
 inline constexpr std::array<const char *, kNumWrenchInterfaces>
-    WrenchInterfaceNames{"torque.x", "sample_time", "valid"};
+    WrenchInterfaceNames{"torque.x", "torque.y", "sample_time", "valid"};
 inline constexpr std::array<const char *, 6> JointInterfaceNames{
     "position",      "velocity",      "valid",
     "reverse_limit", "forward_limit", "separation_limit"};
 
-enum WrenchInterfaceIndices { TX, SAMPLE_TIME, VALID };
+enum WrenchInterfaceIndices { TX, TY, SAMPLE_TIME, VALID };
 enum JointInterfaceIndices {
   POSITION,
   VELOCITY,
@@ -76,6 +76,7 @@ private:
       button_handles_{};
 
   void reset();
+  void apply_configuration(logic::Configuration settings);
   void apply_pending_configuration();
 
   logic::InvertedPendulumLogic logic_;

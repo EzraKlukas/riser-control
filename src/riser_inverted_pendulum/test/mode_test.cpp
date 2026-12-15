@@ -55,7 +55,7 @@ int main(int argc, char **argv) {
   const auto needed = controller.state_interface_configuration().names;
   const std::vector<std::string> commands_needed{"foot_plate_pitch/velocity"};
   if (controller.command_interface_configuration().names != commands_needed ||
-      needed.size() != 12 ||
+      needed.size() != 13 ||
       std::vector<std::string>(needed.end() - 4, needed.end()) !=
           std::vector<std::string>{"digital_inputs/button_1", "digital_inputs/button_2",
                                    "digital_inputs/button_3", "digital_inputs/button_4"})
@@ -64,14 +64,16 @@ int main(int argc, char **argv) {
   double separation_limit = 0.;
   // A positive physical ankle torque projects to negative toes-up torque.
   // At zero mechanism angle it produces a negative mechanism rate.
-  std::array<double, 12> values{0., 0., 0., 0., 0., 2., 1., 1.};
-  const std::array<std::string, 12> names{
+  constexpr std::size_t TorqueY = 12;
+  std::array<double, 13> values{0., 0., 0., 0., 0., 2., 1., 1.};
+  values[TorqueY] = -2.;
+  const std::array<std::string, 13> names{
       "foot_plate_pitch/position", "foot_plate_pitch/velocity",
       "foot_plate_pitch/valid", "foot_plate_pitch/reverse_limit", "foot_plate_pitch/forward_limit",
       "ankle_wrench/torque.x",    "ankle_wrench/sample_time",
       "ankle_wrench/valid",
       "digital_inputs/button_1", "digital_inputs/button_2",
-      "digital_inputs/button_3", "digital_inputs/button_4"};
+      "digital_inputs/button_3", "digital_inputs/button_4", "ankle_wrench/torque.y"};
   const auto assign = [&](const std::string &joint) {
     command = std::make_shared<hardware_interface::CommandInterface>(
         joint, "velocity", &rate);
@@ -264,7 +266,9 @@ int main(int argc, char **argv) {
     return 11;
   assign("ml_angle");
   values[0] = .03;
-  if (controller.state_interface_configuration().names.size() != 13 ||
+  values[5] = -2.;
+  values[TorqueY] = 2.;
+  if (controller.state_interface_configuration().names.size() != 14 ||
       controller.on_activate(lifecycle) != Callback::SUCCESS ||
       !trigger(start))
     return 12;
@@ -281,12 +285,18 @@ int main(int argc, char **argv) {
       node->set_parameter(rclcpp::Parameter("torque_delay_ms", -1)).successful ||
       !node->set_parameter(rclcpp::Parameter("torque_delay_ms", 2)).successful)
     return 16;
-  values[5] = -2.;
+  // Use opposite signs to catch a switch back to X on a live parameter update.
+  values[5] = 2.;
+  values[TorqueY] = -2.;
   values[6] = 1.002;
   if (tick() != Result::OK || rate <= 0. ||
       !node->set_parameter(rclcpp::Parameter("torque_delay_ms", 0)).successful ||
       tick() != Result::OK || rate >= 0.)
     return 16;
+  values[TorqueY] = NAN;
+  if (tick() != Result::ERROR || rate != 0.)
+    return 16;
+  values[TorqueY] = -2.;
   values[2] = 0.;
   if (tick() != Result::ERROR || rate != 0.)
     return 16;
@@ -326,6 +336,7 @@ int main(int argc, char **argv) {
     return 24;
   assign("backboard_pitch");
   values = {0., 0., 1., 0., 0., 2., 1., 1.};
+  values[TorqueY] = -2.;
   if (controller.on_activate(lifecycle) != Callback::SUCCESS ||
       tick() != Result::OK || rate != 0. || !trigger(start) ||
       tick() != Result::OK || rate <= 0. || rate > .012)

@@ -72,8 +72,9 @@ struct PitchJoint {
   std::atomic<unsigned> claim{0};
   double captured_claim = 0;
 
-  PitchJoint(const char *joint, const char *carriage, const char *parameter_prefix,
-             riser_kinematics::AxisIndex axis, double sign)
+  PitchJoint(const char *joint, const char *carriage,
+             const char *parameter_prefix, riser_kinematics::AxisIndex axis,
+             double sign)
       : name(joint), motor(carriage), prefix(parameter_prefix),
         position_key(name + "/position"), velocity_key(name + "/velocity"),
         geometry(axis), angle_sign(sign) {}
@@ -103,10 +104,11 @@ class RiserSystem final : public hardware_interface::SystemInterface {
   ec_domain_t *domain_ = nullptr;
   uint8_t *data_ = nullptr;
   std::vector<G5Axis> axes_;
-  PitchJoint pitch_joints_[2]{
-      {"foot_plate_pitch", "bottom_motor", "footplate", riser_kinematics::FootPitch,
-       riser_kinematics::kFootPitchMechanismSign},
-      {"backboard_pitch", "top_motor", "backboard", riser_kinematics::FramePitch, 1.}};
+  PitchJoint pitch_joints_[2]{{"foot_plate_pitch", "bottom_motor", "footplate",
+                               riser_kinematics::FootPitch,
+                               riser_kinematics::kFootPitchMechanismSign},
+                              {"backboard_pitch", "top_motor", "backboard",
+                               riser_kinematics::FramePitch, 1.}};
   double read_time_s_ = NAN, read_time_monotonic_s_ = NAN;
   Clock::time_point epoch_{}, send_deadline_ = Clock::time_point::min();
   rclcpp::Clock acquisition_clock_{RCL_SYSTEM_TIME};
@@ -154,7 +156,8 @@ class RiserSystem final : public hardware_interface::SystemInterface {
   double wrench_capture_active_ = 0.;
   struct DriveCapture {
     double velocity_claimed = 0, calibrating = 0, limit_blocked = 0;
-    double controlword = NAN, target_velocity = NAN, mode = NAN, torque_offset = NAN;
+    double controlword = NAN, target_velocity = NAN, mode = NAN,
+           torque_offset = NAN;
   };
   std::array<DriveCapture, 4> drive_capture_;
   double ml_claim_ = 0, recording_shutdown_ = 0;
@@ -180,7 +183,8 @@ class RiserSystem final : public hardware_interface::SystemInterface {
         throw std::invalid_argument(key +
                                     " must contain four finite coefficients");
     if (!(input >> std::ws).eof())
-      throw std::invalid_argument(key + " must contain four finite coefficients");
+      throw std::invalid_argument(key +
+                                  " must contain four finite coefficients");
     return coefficients;
   }
   static uint32_t parse_integer(const std::string &s) {
@@ -201,12 +205,13 @@ class RiserSystem final : public hardware_interface::SystemInterface {
   }
   static bool matches_interfaces(const auto &expected, const auto &declared) {
     return expected.size() == declared.size() &&
-           std::all_of(expected.begin(), expected.end(), [&](const auto &iface) {
-             return std::any_of(declared.begin(), declared.end(),
-                                [&](const auto &item) {
-                                  return item.name == iface.get_interface_name();
-                                });
-           });
+           std::all_of(
+               expected.begin(), expected.end(), [&](const auto &iface) {
+                 return std::any_of(
+                     declared.begin(), declared.end(), [&](const auto &item) {
+                       return item.name == iface.get_interface_name();
+                     });
+               });
   }
 
   bool add_plate_inputs() {
@@ -258,9 +263,12 @@ class RiserSystem final : public hardware_interface::SystemInterface {
       const auto position = parse_integer(resource.name.substr(7));
       if (position > UINT16_MAX ||
           std::any_of(field_terminals_.begin(), field_terminals_.end(),
-                      [&](const auto &terminal) { return terminal.position == position; }))
+                      [&](const auto &terminal) {
+                        return terminal.position == position;
+                      }))
         return false;
-      auto &terminal = field_terminals_.emplace_back(resource.name, position, type);
+      auto &terminal =
+          field_terminals_.emplace_back(resource.name, position, type);
       std::vector<hardware_interface::StateInterface> states;
       std::vector<hardware_interface::CommandInterface> commands;
       terminal.export_states(states);
@@ -296,8 +304,9 @@ class RiserSystem final : public hardware_interface::SystemInterface {
         if (coupler >= 0)
           peripherals.insert(i);
       } else if (coupler >= 0) {
-        throw std::runtime_error("Unexpected slave downstream of the EK1100 at " +
-                                 std::to_string(i));
+        throw std::runtime_error(
+            "Unexpected slave downstream of the EK1100 at " +
+            std::to_string(i));
       }
       detected.push_back({found.vendor_id, found.product_code,
                           found.revision_number, found.alias,
@@ -333,7 +342,8 @@ class RiserSystem final : public hardware_interface::SystemInterface {
     for (const auto &terminal : field_terminals_)
       if (!peripherals.count(terminal.position) ||
           detected[terminal.position].product != terminal.product)
-        throw std::runtime_error("EtherCAT terminal identity mismatch: " + terminal.name);
+        throw std::runtime_error("EtherCAT terminal identity mismatch: " +
+                                 terminal.name);
     coupler_position_ = coupler;
     for (size_t i = 0; i < info_.sensors.size(); ++i) {
       const auto &sensor = info_.sensors[i].name;
@@ -421,7 +431,8 @@ class RiserSystem final : public hardware_interface::SystemInterface {
       const unsigned mode = pitch.claim;
       if (!stopping && mode > Linear)
         pitch.drive->command_ = pitch.transmission.carriage_command(
-            mode == PitchPosition, pitch.drive->position_, pitch.drive->speed_limit);
+            mode == PitchPosition, pitch.drive->position_,
+            pitch.drive->speed_limit);
     }
     for (auto &a : axes_) {
       a.stage(data_, commissioning_disabled_, stopping, a.speed_limit,
@@ -541,8 +552,8 @@ class RiserSystem final : public hardware_interface::SystemInterface {
       bindings.emplace_back(axis.name, "pdo_controlword", &drive.controlword,
                             sent);
       bindings.emplace_back(axis.name, "pdo_mode", &drive.mode, sent);
-      bindings.emplace_back(axis.name, "pdo_torque_offset_raw", &drive.torque_offset,
-                            sent);
+      bindings.emplace_back(axis.name, "pdo_torque_offset_raw",
+                            &drive.torque_offset, sent);
     }
     for (auto &pitch : pitch_joints_) {
       if (!pitch.declared)
@@ -570,7 +581,8 @@ class RiserSystem final : public hardware_interface::SystemInterface {
       for (size_t i = 0; i < elm_.headers.size(); ++i) {
         const auto channel = "channel_" + std::to_string(i + 1);
         bindings.emplace_back("elm", channel + "_status", &elm_.headers[i]);
-        bindings.emplace_back("elm", channel + "_raw_counts", &elm_.raw_counts[i]);
+        bindings.emplace_back("elm", channel + "_raw_counts",
+                              &elm_.raw_counts[i]);
         bindings.emplace_back("elm", channel + "_counter_delta",
                               &elm_.counter_delta[i]);
       }
@@ -685,12 +697,14 @@ class RiserSystem final : public hardware_interface::SystemInterface {
       const auto &axis = axes_[i];
       auto &drive = drive_capture_[i];
       const bool mapped_pitch = std::any_of(
-          std::begin(pitch_joints_), std::end(pitch_joints_), [&](const auto &pitch) {
+          std::begin(pitch_joints_), std::end(pitch_joints_),
+          [&](const auto &pitch) {
             return pitch.drive == &axis && pitch.claim.load() > Linear;
           });
-      const bool mapped = mapped_pitch ||
-                          ((axis.name == "hip_motor" || axis.name == "torso_motor") &&
-                           (lateral & MlCommand));
+      const bool mapped =
+          mapped_pitch ||
+          ((axis.name == "hip_motor" || axis.name == "torso_motor") &&
+           (lateral & MlCommand));
       drive.velocity_claimed = axis.claimed_ && !mapped;
       drive.calibrating = axis.calibrating;
       drive.limit_blocked = axis.limit_blocked;
@@ -715,9 +729,9 @@ public:
       return hardware_interface::CallbackReturn::ERROR;
     excluded_discovered_.assign(info.sensors.size(), NAN);
     const auto has_state = [](const auto &sensor, const char *name) {
-      return std::any_of(sensor.state_interfaces.begin(),
-                         sensor.state_interfaces.end(),
-                         [name](const auto &state) { return state.name == name; });
+      return std::any_of(
+          sensor.state_interfaces.begin(), sensor.state_interfaces.end(),
+          [name](const auto &state) { return state.name == name; });
     };
     bool button_alias = false, left_declared = false, right_declared = false;
     for (const auto &sensor : info.sensors) {
@@ -742,9 +756,10 @@ public:
         const auto &channels = buttons ? El1124::buttons : El1124::channels;
         if (!sensor.command_interfaces.empty() ||
             sensor.state_interfaces.size() != channels.size() + !buttons ||
-            !std::all_of(channels.begin(), channels.end(), [&](const auto *channel) {
-              return has_state(sensor, channel);
-            }))
+            !std::all_of(channels.begin(), channels.end(),
+                         [&](const auto *channel) {
+                           return has_state(sensor, channel);
+                         }))
           return hardware_interface::CallbackReturn::ERROR;
         if (buttons) {
           if (button_alias)
@@ -754,9 +769,10 @@ public:
           try {
             const auto position = parse_integer(sensor.name.substr(7));
             if (position > UINT16_MAX || !has_state(sensor, "pdo_valid") ||
-                std::any_of(digital_.begin(), digital_.end(), [&](const auto &input) {
-                  return input.position == position;
-                }))
+                std::any_of(digital_.begin(), digital_.end(),
+                            [&](const auto &input) {
+                              return input.position == position;
+                            }))
               return hardware_interface::CallbackReturn::ERROR;
             digital_.push_back({sensor.name, position});
           } catch (const std::exception &) {
@@ -796,9 +812,11 @@ public:
       }
     }
     for (const auto &gpio : info_.gpios) {
-      if (gpio.name.starts_with("ed4072_") || gpio.name.starts_with("el2124_")) {
-        const auto type = gpio.name.starts_with("ed4072_") ?
-                              FieldTerminalType::Ed4072 : FieldTerminalType::El2124;
+      if (gpio.name.starts_with("ed4072_") ||
+          gpio.name.starts_with("el2124_")) {
+        const auto type = gpio.name.starts_with("ed4072_")
+                              ? FieldTerminalType::Ed4072
+                              : FieldTerminalType::El2124;
         if (!add_field_terminal(gpio, type))
           return hardware_interface::CallbackReturn::ERROR;
         continue;
@@ -821,9 +839,9 @@ public:
     for (const auto &j : info.joints) {
       if (!joint_names.insert(j.name).second)
         return hardware_interface::CallbackReturn::ERROR;
-      const auto pitch = std::find_if(
-          std::begin(pitch_joints_), std::end(pitch_joints_),
-          [&](const auto &axis) { return j.name == axis.name; });
+      const auto pitch =
+          std::find_if(std::begin(pitch_joints_), std::end(pitch_joints_),
+                       [&](const auto &axis) { return j.name == axis.name; });
       if (pitch != std::end(pitch_joints_)) {
         pitch->declared = true;
         for (const auto &interface : j.command_interfaces) {
@@ -872,8 +890,9 @@ public:
     for (auto &pitch : pitch_joints_) {
       if (!pitch.declared)
         continue;
-      const auto drive = std::find_if(axes_.begin(), axes_.end(),
-                                      [&](const auto &a) { return a.name == pitch.motor; });
+      const auto drive =
+          std::find_if(axes_.begin(), axes_.end(),
+                       [&](const auto &a) { return a.name == pitch.motor; });
       if (drive == axes_.end())
         return hardware_interface::CallbackReturn::ERROR;
       pitch.drive = &*drive;
@@ -901,8 +920,10 @@ public:
       result.emplace_back(pitch.name, "position", &transmission.position);
       result.emplace_back(pitch.name, "velocity", &transmission.velocity);
       result.emplace_back(pitch.name, "valid", &transmission.valid);
-      result.emplace_back(pitch.name, "reverse_limit", &transmission.reverse_limit);
-      result.emplace_back(pitch.name, "forward_limit", &transmission.forward_limit);
+      result.emplace_back(pitch.name, "reverse_limit",
+                          &transmission.reverse_limit);
+      result.emplace_back(pitch.name, "forward_limit",
+                          &transmission.forward_limit);
     }
     if (!wrench_capture_.empty())
       result.emplace_back(wrench_gpio_->name, "active",
@@ -953,9 +974,11 @@ public:
       result.emplace_back(kMl, "velocity", &ml_.command);
     for (auto &pitch : pitch_joints_) {
       if (pitch.position_command)
-        result.emplace_back(pitch.name, "position", &pitch.transmission.position_command);
+        result.emplace_back(pitch.name, "position",
+                            &pitch.transmission.position_command);
       if (pitch.velocity_command)
-        result.emplace_back(pitch.name, "velocity", &pitch.transmission.velocity_command);
+        result.emplace_back(pitch.name, "velocity",
+                            &pitch.transmission.velocity_command);
     }
     return result;
   }
@@ -980,9 +1003,9 @@ public:
               ? integer("commissioning_disabled")
               : 1;
       if (!valid_scale(position_scale_) || !valid_scale(velocity_scale_) ||
-          !valid_scale(speed_limit_) ||
-          cycle_ns_ < 250000 || cycle_ns_ > 4000000 || shift >= cycle_ns_ ||
-          elm_shift >= cycle_ns_ || disabled > 1 ||
+          !valid_scale(speed_limit_) || cycle_ns_ < 250000 ||
+          cycle_ns_ > 4000000 || shift >= cycle_ns_ || elm_shift >= cycle_ns_ ||
+          disabled > 1 ||
           !safe_velocity(speed_limit_, speed_limit_, velocity_scale_))
         throw std::invalid_argument("identity, scaling, timing or limits");
       commissioning_disabled_ = disabled != 0;
@@ -998,12 +1021,15 @@ public:
         const auto &prefix = pitch.prefix;
         const bool backboard = pitch.geometry == riser_kinematics::FramePitch;
         if (!pitch.transmission.configure(
-                pitch.geometry, {number(prefix + "_lower_rad"),
-                                 number(prefix + "_upper_rad")},
-                number(prefix + "_rate_rad_s"), number(prefix + "_position_gain_s_inv"),
+                pitch.geometry,
+                {number(prefix + "_lower_rad"), number(prefix + "_upper_rad")},
+                number(prefix + "_rate_rad_s"),
+                number(prefix + "_position_gain_s_inv"),
                 backboard ? number("backboard_neutral_cad_rad") : 0.,
-                pitch.angle_sign, backboard ? number("backboard_encoder_sign") : 1.))
-          throw std::invalid_argument("Invalid pitch calibration: " + pitch.name);
+                pitch.angle_sign,
+                backboard ? number("backboard_encoder_sign") : 1.))
+          throw std::invalid_argument("Invalid pitch calibration: " +
+                                      pitch.name);
       }
       if (has_ml_) {
         ml_.lower = number("ml_lower_rad");
@@ -1022,17 +1048,21 @@ public:
       const auto slaves = check_topology();
       // IgH 1.6 chooses its reference during the bus scan and does not
       // reliably apply a later ecrt_master_select_reference_clock request.
-      const auto first_drive = std::find_if(slaves.begin(), slaves.end(), [](const auto &slave) {
-        return slave.vendor == kOmronVendor && supported_g5_product(slave.product);
-      });
-      const auto reference_position = static_cast<uint32_t>(first_drive - slaves.begin());
+      const auto first_drive =
+          std::find_if(slaves.begin(), slaves.end(), [](const auto &slave) {
+            return slave.vendor == kOmronVendor &&
+                   supported_g5_product(slave.product);
+          });
+      const auto reference_position =
+          static_cast<uint32_t>(first_drive - slaves.begin());
       if (std::none_of(axes_.begin(), axes_.end(), [&](const auto &axis) {
             return integer(axis.name + "_position") == reference_position;
           }))
         throw std::runtime_error(
             "Include the first connected G5 at ring position " +
             std::to_string(reference_position) +
-            " in enabled_axes to keep the IgH distributed-clock reference configured");
+            " in enabled_axes to keep the IgH distributed-clock reference "
+            "configured");
       const bool capture = info_.hardware_parameters.count("profile_dir") &&
                            !info_.hardware_parameters.at("profile_dir").empty();
       if (capture) {
@@ -1089,9 +1119,8 @@ public:
             throw std::invalid_argument("Invalid switch span for " + a.name);
         }
         a.discovered = 1;
-        a.slave_ =
-            ecrt_master_slave_config(master_, 0, ring, kOmronVendor,
-                                     drive_product(a.name));
+        a.slave_ = ecrt_master_slave_config(master_, 0, ring, kOmronVendor,
+                                            drive_product(a.name));
         if (!a.slave_)
           throw std::runtime_error("Slave configuration failed: " + a.name);
         a.configure_pdos(domain_, cycle_ns_, shift);
@@ -1261,7 +1290,8 @@ public:
     if (result != hardware_interface::return_type::OK)
       return result;
     for (const auto &pitch : pitch_joints_)
-      if (pitch.declared && pitch.claims(start) > Linear && !pitch.drive->ready_)
+      if (pitch.declared && pitch.claims(start) > Linear &&
+          !pitch.drive->ready_)
         return hardware_interface::return_type::ERROR;
     const unsigned lateral_start = lateral_commands(start);
     const unsigned lateral_stop = lateral_commands(stop);
@@ -1272,9 +1302,9 @@ public:
         axis->claimed_ = false;
     for (auto &a : axes_) {
       a.switch_pdo_claims(start, stop);
-      const auto pitch = std::find_if(
-          std::begin(pitch_joints_), std::end(pitch_joints_),
-          [&](const auto &joint) { return joint.drive == &a; });
+      const auto pitch =
+          std::find_if(std::begin(pitch_joints_), std::end(pitch_joints_),
+                       [&](const auto &joint) { return joint.drive == &a; });
       const auto &midpoint = a.midpoint_key;
       if (std::find(stop.begin(), stop.end(), midpoint) != stop.end())
         a.calibrating = false;
@@ -1393,10 +1423,13 @@ public:
       // A reset or wrap can change encoder coordinates with a complete WKC.
       // Allow for adjacent PDO timing plus a small margin in encoder counts.
       const double max_step =
-          2 * a.speed_limit * std::max(dt, cycle_ns_ * 1e-9) + 4 / a.position_scale;
-      const bool discontinuous = std::isfinite(a.calibration_midpoint) &&
-                                 std::abs(a.position_ - previous_position) > max_step;
-      const bool healthy = a.feedback_valid && !a.guard_.fault() && !discontinuous;
+          2 * a.speed_limit * std::max(dt, cycle_ns_ * 1e-9) +
+          4 / a.position_scale;
+      const bool discontinuous =
+          std::isfinite(a.calibration_midpoint) &&
+          std::abs(a.position_ - previous_position) > max_step;
+      const bool healthy =
+          a.feedback_valid && !a.guard_.fault() && !discontinuous;
       if (!healthy)
         a.calibration_midpoint = NAN;
       for (auto &pitch : pitch_joints_) {

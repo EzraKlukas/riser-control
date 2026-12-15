@@ -39,10 +39,12 @@ struct FieldTerminal {
 
   FieldTerminal(std::string label, unsigned ring, FieldTerminalType kind)
       : name(std::move(label)), position(ring), type(kind),
-        product(kind == FieldTerminalType::Ed3078 ? ed3078 :
-                kind == FieldTerminalType::Ed4072 ? ed4072 : el2124),
-        channels(kind == FieldTerminalType::Ed3078 ? 8 :
-                 kind == FieldTerminalType::Ed4072 ? 2 : 4) {
+        product(kind == FieldTerminalType::Ed3078   ? ed3078
+                : kind == FieldTerminalType::Ed4072 ? ed4072
+                                                    : el2124),
+        channels(kind == FieldTerminalType::Ed3078   ? 8
+                 : kind == FieldTerminalType::Ed4072 ? 2
+                                                     : 4) {
     if (!has_outputs())
       return;
     for (size_t i = 0; i < channels.size(); ++i) {
@@ -60,9 +62,10 @@ struct FieldTerminal {
 
   bool has_outputs() const { return type != FieldTerminalType::Ed3078; }
 
-  unsigned register_entry(uint16_t object, uint8_t subindex, unsigned *bit = nullptr) {
-    const int offset = ecrt_slave_config_reg_pdo_entry(slave, object, subindex,
-                                                      domain, bit);
+  unsigned register_entry(uint16_t object, uint8_t subindex,
+                          unsigned *bit = nullptr) {
+    const int offset =
+        ecrt_slave_config_reg_pdo_entry(slave, object, subindex, domain, bit);
     if (offset < 0)
       throw std::runtime_error("Cannot register PDO for " + name);
     return static_cast<unsigned>(offset);
@@ -78,9 +81,11 @@ struct FieldTerminal {
       constexpr uint16_t watchdog_divider = 2498;
       constexpr uint16_t watchdog_ticks = 1000;
       const uint8_t output_sm = type == FieldTerminalType::Ed4072 ? 2 : 0;
-      if (ecrt_slave_config_sync_manager(slave, output_sm, EC_DIR_OUTPUT, EC_WD_ENABLE) ||
+      if (ecrt_slave_config_sync_manager(slave, output_sm, EC_DIR_OUTPUT,
+                                         EC_WD_ENABLE) ||
           ecrt_slave_config_watchdog(slave, watchdog_divider, watchdog_ticks))
-        throw std::runtime_error("Cannot configure output watchdog for " + name);
+        throw std::runtime_error("Cannot configure output watchdog for " +
+                                 name);
     }
     // Keep the installed assignment and validate the entries and alignment.
     for (size_t i = 0; i < channels.size(); ++i) {
@@ -90,8 +95,10 @@ struct FieldTerminal {
       if (type == FieldTerminalType::Ed3078) {
         channel.status_offset = register_entry(input, 1, &channel.bit);
         channel.value_offset = register_entry(input, 0x13);
-        if (channel.bit != 0 || channel.value_offset != channel.status_offset + 2)
-          throw std::runtime_error("Expected ED3078 standard Real32 PDO: " + name);
+        if (channel.bit != 0 ||
+            channel.value_offset != channel.status_offset + 2)
+          throw std::runtime_error("Expected ED3078 standard Real32 PDO: " +
+                                   name);
         const uint16_t settings = 0x8000 + 0x10 * i;
         constexpr uint16_t bipolar_10v = 2;
         if (ecrt_slave_config_sdo16(slave, settings + 0x0d, 0x11, bipolar_10v) ||
@@ -104,12 +111,14 @@ struct FieldTerminal {
           throw std::runtime_error("Expected ED4072 status PDO: " + name);
         const uint16_t settings = 0x8000 + 0x10 * i;
         const uint16_t real_settings = settings + 0x0d;
-        // Establish volts and the zero watchdog substitute used by this interface.
+        // Establish volts and the zero watchdog substitute used by this
+        // interface.
         if (ecrt_slave_config_sdo16(slave, real_settings, 0x11, 2) ||
             ecrt_slave_config_sdo8(slave, settings, 0x01, 0) ||
             ecrt_slave_config_sdo8(slave, settings, 0x05, 0) ||
             ecrt_slave_config_sdo32(slave, real_settings, 0x1a, 0))
-          throw std::runtime_error("Cannot configure bipolar voltage and watchdog for " + name);
+          throw std::runtime_error(
+              "Cannot configure bipolar voltage and watchdog for " + name);
       } else {
         channel.value_offset = register_entry(output, 1, &channel.bit);
       }
@@ -139,7 +148,8 @@ struct FieldTerminal {
     if (ecrt_domain_process(domain) || !received ||
         ecrt_domain_state(domain, &domain_state) ||
         domain_state.wc_state != EC_WC_COMPLETE ||
-        ecrt_slave_config_state(slave, &slave_state) || !slave_state.operational) {
+        ecrt_slave_config_state(slave, &slave_state) ||
+        !slave_state.operational) {
       lost_frame();
       return;
     }
@@ -174,20 +184,23 @@ struct FieldTerminal {
     if (permitted && pdo_valid &&
         std::any_of(channels.begin(), channels.end(), [&](const auto &channel) {
           return channel.claimed && (!valid_command(channel) ||
-                 (type == FieldTerminalType::Ed4072 &&
-                  (static_cast<uint16_t>(channel.status) & invalid_output_status)));
+                                     (type == FieldTerminalType::Ed4072 &&
+                                      (static_cast<uint16_t>(channel.status) &
+                                       invalid_output_status)));
         }))
       output_fault = 1.;
     for (auto &channel : channels) {
       const double value =
-          permitted && pdo_valid && !output_fault && channel.claimed ? channel.command : 0.;
+          permitted && pdo_valid && !output_fault && channel.claimed
+              ? channel.command
+              : 0.;
       if (type == FieldTerminalType::El2124)
         EC_WRITE_BIT(data + channel.value_offset, channel.bit, value != 0.);
       else
         pdo::write_u32(data + channel.value_offset,
                        std::bit_cast<uint32_t>(static_cast<float>(value)));
-      channel.value = type == FieldTerminalType::Ed4072
-                          ? static_cast<float>(value) : value;
+      channel.value =
+          type == FieldTerminalType::Ed4072 ? static_cast<float>(value) : value;
     }
   }
 
@@ -196,9 +209,11 @@ struct FieldTerminal {
     if (!has_outputs())
       return;
     for (auto &channel : channels) {
-      if (std::find(stop.begin(), stop.end(), channel.command_key) != stop.end())
+      if (std::find(stop.begin(), stop.end(), channel.command_key) !=
+          stop.end())
         channel.claimed = false;
-      if (std::find(start.begin(), start.end(), channel.command_key) != start.end()) {
+      if (std::find(start.begin(), start.end(), channel.command_key) !=
+          start.end()) {
         channel.command = 0.;
         channel.claimed = true;
       }
@@ -212,6 +227,8 @@ struct FieldTerminal {
     result.emplace_back(name, "output_fault", &output_fault);
     for (auto &channel : channels) {
       result.emplace_back(name, channel.value_name, &channel.value);
+    }
+    for (auto &channel : channels) {
       if (!channel.status_name.empty())
         result.emplace_back(name, channel.status_name, &channel.status);
     }
