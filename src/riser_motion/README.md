@@ -63,8 +63,9 @@ operation is enabled.
 
 For a dry run on the live bus, launch with `commissioning_disabled:=1` and
 `load_motion_inactive:=true`. Run calibration and switch controllers as usual.
-The controller-facing motion and limit switches are virtual, using the switch
-spans in `axes.yaml`. The drives receive zero controlword, target velocity, and
+Controller-facing motion is virtual, using the switch spans in `axes.yaml`.
+A directional limit asserts at the virtual endpoint or when the corresponding
+physical G5 switch bit is asserted in fresh feedback. The drives receive zero controlword, target velocity, and
 torque offset. Drive raw PDO feedback and ELM wrench feedback come from hardware.
 
 The live feedback is published on `/g5_plot/dynamic_joint_states`. Each drive
@@ -78,6 +79,17 @@ The shared drive working counter becomes complete after the last selected
 drive reaches OP. Startup allows 10 seconds for the first drive plus 6 seconds
 per additional drive. The loss-of-feedback interlock applies from the first
 complete sample.
+Include the first physical G5 in the selected axes with the installed IgH
+master. Its scan selects that drive as the distributed-clock reference, even
+when ROS excludes it. For inhibited top and ELM work, use
+`enabled_axes:=bottom,top` and keep the bottom motion controller inactive.
+An excluded reference produced G5 communications alarm 90.0 on this chain.
+[IgH reference-selection issue](https://gitlab.com/etherlab.org/ethercat/-/work_items/218)
+
+For a separate bench topology with the NIC connected directly to the top
+drive, use an alternate `axes_file` containing only the `top` entry at
+position 0. Use the scanned positions for any downstream terminals on that
+chain.
 
 The CSV command interfaces cover `velocity` (m/s), `controlword_request`,
 `mode_request`, and `torque_offset_nm`, in addition to the calibration
@@ -136,6 +148,11 @@ parameter, **Configure**, then activate. The selected mode needs a command
 interface already exported by the hardware and valid calibration. Hard angle
 bounds are set in the startup file; the model parameters can be edited live
 within those bounds. Both `gravity` and `viscosity` accept finite signed values.
+
+For real backboard balance, select `top` and launch with
+`pendulum_mode:=backboard force_plates:=true`. Bringup activates
+`ankle_wrench` and loads the pendulum inactive. Activate the pendulum after
+top calibration with live ankle wrench feedback and the motion profile inactive.
 
 Select `top_motor` and activate `top_profile` for bounded carriage jogs in
 metres. After calibration, switch to `backboard_pitch` and activate
@@ -246,6 +263,15 @@ ros2 run riser_motion g5_trial verify <finalized-trial-name>
 
 Omitting `profile_dir` disables full-rate capture. Omitting
 `capture_on_start:=false` starts capture at launch for startup profiling.
+The recorder sizes its preallocated queue to the field list at capture start.
+It records the configured drive and terminal PDO fields, including all four
+raw ELM3604 sample and status words when the ELM is selected. The fourth
+channel is recorded separately from the three-channel wrench calculation.
+ED3078 data includes both the interpreted value and the raw Real32 bits.
+The ED4072 and EL2124 are at ring positions 7 and 10 and require explicit
+selection for cyclic capture. The EK1100 has no application PDO fields.
+Terminal field power determines the electrical signals independently of
+whether the terminal exchanges PDOs.
 Allow roughly 7 MB/s for the three-axis and ELM configuration. If the recorder
 is active when the hardware is unconfigured, it drains and finalizes at
 cleanup. Use **Ordered G5 shutdown** or
@@ -304,6 +330,9 @@ restarts. Stock IgH
 still records controller, PDO and host timing fields and reports the unavailable
 register capture in `ethercat/dc_profile_result` (zero means the exchange API
 succeeded). The master queues diagnostic reads only during a capture.
+The patched register exchange has 12 read slots. Drive DC registers take
+priority over downstream terminal clocks. That diagnostic budget is
+independent of the cyclic PDO field list.
 
 Reconstruct each 64-bit timestamp as `(int(hi) << 32) | int(lo)` before
 subtracting. For 32-bit registers use modular subtraction on the low words.

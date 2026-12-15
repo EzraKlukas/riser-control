@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cycle_profile.hpp"
 #include "pdo_access.hpp"
 #include <algorithm>
 #include <array>
@@ -23,7 +24,7 @@ struct FieldTerminal {
   struct Channel {
     std::string value_name, status_name, valid_name, command_name, command_key;
     unsigned value_offset = 0, status_offset = 0, bit = 0;
-    double value = NAN, status = NAN, valid = 0., command = 0.;
+    double value = NAN, status = NAN, raw_bits = NAN, valid = 0., command = 0.;
     bool claimed = false;
   };
   std::string name;
@@ -118,7 +119,7 @@ struct FieldTerminal {
   void reset() {
     pdo_valid = output_fault = 0.;
     for (auto &channel : channels) {
-      channel.value = channel.status = NAN;
+      channel.value = channel.status = channel.raw_bits = NAN;
       channel.command = channel.valid = 0.;
       channel.claimed = false;
     }
@@ -129,7 +130,7 @@ struct FieldTerminal {
       output_fault = 1.;
     pdo_valid = 0.;
     for (auto &channel : channels) {
-      channel.value = channel.status = NAN;
+      channel.value = channel.status = channel.raw_bits = NAN;
       channel.valid = 0.;
     }
   }
@@ -151,8 +152,9 @@ struct FieldTerminal {
       const auto word = pdo::read_u16(data + channel.status_offset);
       channel.status = word;
       if (type == FieldTerminalType::Ed3078) {
-        const float value =
-            std::bit_cast<float>(pdo::read_u32(data + channel.value_offset));
+        const auto raw = pdo::read_u32(data + channel.value_offset);
+        const float value = std::bit_cast<float>(raw);
+        channel.raw_bits = raw;
         // Underrange, overrange, channel error and invalid TxPDO samples.
         constexpr uint16_t invalid = 0x4043;
         channel.valid = !(word & invalid) && std::isfinite(value);
@@ -188,7 +190,8 @@ struct FieldTerminal {
       else
         pdo::write_u32(data + channel.value_offset,
                        std::bit_cast<uint32_t>(static_cast<float>(value)));
-      channel.value = value;
+      channel.value = type == FieldTerminalType::Ed4072
+                          ? static_cast<float>(value) : value;
     }
   }
 
@@ -223,6 +226,22 @@ struct FieldTerminal {
     if (has_outputs())
       for (auto &channel : channels)
         result.emplace_back(name, channel.command_name, &channel.command);
+  }
+
+  void bind_capture(std::vector<StateBinding> &result) const {
+    for (const auto &channel : channels) {
+      if (has_outputs()) {
+        const auto output = std::find_if(result.begin(), result.end(), [&](const auto &binding) {
+          return binding.value == &channel.value;
+        });
+        if (output != result.end())
+          output->phase = CapturePhase::Send;
+        result.emplace_back(name, channel.command_name + "_request", &channel.command,
+                            CapturePhase::Command);
+      } else {
+        result.emplace_back(name, channel.value_name + "_raw_bits", &channel.raw_bits);
+      }
+    }
   }
 };
 } // namespace riser_hardware

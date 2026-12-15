@@ -8,6 +8,7 @@
 #include <format>
 #include <fstream>
 #include <future>
+#include <limits>
 #include <pthread.h>
 #include <rclcpp/rclcpp.hpp>
 #include <rosbag2_cpp/writer.hpp>
@@ -58,8 +59,8 @@ std::string CycleProfile::start(const std::string &directory,
                          std::vector<StateBinding> bindings, uint32_t cycle_ns,
                          bool inhibited) {
   static_assert(std::atomic<uint64_t>::is_always_lock_free);
-  if (bindings.size() > kMaxStates)
-    throw std::invalid_argument("Too many EtherCAT profile fields");
+  if (bindings.size() > std::numeric_limits<size_t>::max() / kCapacity / sizeof(double))
+    throw std::length_error("EtherCAT capture ring size overflows");
 
   bindings_ = std::move(bindings);
   for (auto &fields : phase_fields_)
@@ -68,7 +69,6 @@ std::string CycleProfile::start(const std::string &directory,
     phase_fields_[static_cast<size_t>(bindings_[i].phase)].push_back(i);
   const auto started = std::chrono::floor<std::chrono::seconds>(
       std::chrono::system_clock::now());
-  ring_ = std::make_unique<Ring>();
   head_ = tail_ = 0;
   stopping_ = failed_ = false;
   dropped_ = 0;
@@ -77,6 +77,10 @@ std::string CycleProfile::start(const std::string &directory,
   auto ready = opened.get_future();
 
   try {
+    // Allocate and touch the full ring before the cyclic producer starts.
+    ring_ = std::make_unique<Ring>();
+    ring_values_ = std::make_unique<double[]>(kCapacity * bindings_.size());
+    sample_values_.assign(bindings_.size(), NAN);
     writer_ = std::thread([this, directory = std::filesystem::absolute(directory),
                            started, cycle_ns, inhibited, &opened] {
       bool reported_open = false;
@@ -99,6 +103,7 @@ std::string CycleProfile::start(const std::string &directory,
         message.interface_values[0].values.resize(
             message.interface_values[0].interface_names.size());
         std::vector<std::pair<size_t, size_t>> locations;
+        std::vector<double> values(bindings_.size());
         for (const auto &binding : bindings_) {
           auto found = std::find(message.joint_names.begin(),
                                  message.joint_names.end(), binding.group);
@@ -139,7 +144,10 @@ std::string CycleProfile::start(const std::string &directory,
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
           }
-          const auto sample = (*ring_)[next % kCapacity];
+          const auto slot = next % kCapacity;
+          const auto sample = (*ring_)[slot];
+          std::copy_n(ring_values_.get() + slot * values.size(), values.size(),
+                      values.begin());
           tail_.store(++next, std::memory_order_release);
           auto &timing = message.interface_values[0].values;
           timing[0] = sample.sequence;
@@ -154,7 +162,7 @@ std::string CycleProfile::start(const std::string &directory,
           timing[9] = sample.command_offset_ns;
           for (size_t i = 0; i < locations.size(); ++i) {
             const auto [group, field] = locations[i];
-            message.interface_values[group].values[field] = sample.states[i];
+            message.interface_values[group].values[field] = values[i];
           }
           const rclcpp::Time stamp(sample.acquisition_ns, RCL_SYSTEM_TIME);
           message.header.stamp = stamp;
@@ -200,6 +208,7 @@ std::string CycleProfile::stop() {
   if (writer_.joinable())
     writer_.join();
   ring_.reset();
+  ring_values_.reset();
   gate_.clear(std::memory_order_release);
   return failed_.load() ? std::string{} : uri_;
 }
@@ -215,7 +224,7 @@ bool CycleProfile::enter() {
 
 void CycleProfile::copy_fields(CapturePhase phase) {
   for (const auto i : phase_fields_[static_cast<size_t>(phase)])
-    sample_.states[i] = *bindings_[i].value;
+    sample_values_[i] = *bindings_[i].value;
 }
 
 void CycleProfile::read(Clock::time_point entry, Clock::duration interval,
@@ -262,7 +271,10 @@ void CycleProfile::write(Clock::time_point entry, int io_errors) {
       head - tail_.load(std::memory_order_acquire) >= kCapacity) {
     ++dropped_;
   } else {
-    (*ring_)[head % kCapacity] = sample_;
+    const auto slot = head % kCapacity;
+    (*ring_)[slot] = sample_;
+    std::copy(sample_values_.begin(), sample_values_.end(),
+              ring_values_.get() + slot * sample_values_.size());
     head_.store(head + 1, std::memory_order_release);
   }
   sample_.acquisition_ns = 0;

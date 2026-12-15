@@ -101,16 +101,6 @@ def setup(context):
         Path(LaunchConfiguration("axes_file").perform(context)).expanduser().read_text()
     )
     axes = profile["axes"]
-    bottom = axes["bottom"]
-    scale = float(bottom.get("command_units_per_revolution", MOTOR_ENCODER_COUNTS_PER_REV)) / float(
-        bottom["metres_per_revolution"]
-    )
-    values.update(
-        position_units_per_m=str(scale),
-        velocity_units_per_m_s=str(scale),
-        max_velocity_m_s=str(bottom["max_velocity_m_s"]),
-        max_travel_m=str(bottom["max_travel_m"]),
-    )
     backend = LaunchConfiguration("drive_backend").perform(context)
     if backend == "mock" and values["profile_dir"]:
         raise ValueError("profile_dir requires the real EtherCAT backend")
@@ -129,6 +119,16 @@ def setup(context):
         or not set(enabled) <= set(axes)
     ):
         raise ValueError("Select unique enabled_axes from " + ", ".join(axes))
+    default_axis = axes.get("bottom", axes[enabled[0]])
+    scale = float(default_axis.get(
+        "command_units_per_revolution", MOTOR_ENCODER_COUNTS_PER_REV
+    )) / float(default_axis["metres_per_revolution"])
+    values.update(
+        position_units_per_m=str(scale),
+        velocity_units_per_m_s=str(scale),
+        max_velocity_m_s=str(default_axis["max_velocity_m_s"]),
+        max_travel_m=str(default_axis["max_travel_m"]),
+    )
     values["configured_axes"] = ",".join(axes)
     values["enabled_axes"] = ",".join(enabled)
     config = yaml.safe_load(
@@ -389,8 +389,8 @@ def setup(context):
     wrench_enabled = force_plates == "true" or (
         not force_plates and backend == "real" and configured_force_plates
     )
-    if pendulum_mode == "ml" and not (ml_enabled and wrench_enabled):
-        raise ValueError("ML pendulum requires commissioned hip and torso ML and force_plates:=true")
+    if pendulum_mode and not wrench_enabled:
+        raise ValueError(f"pendulum_mode:={pendulum_mode} requires force_plates:=true")
     if backend == "real" and not wrench_enabled:
         values["wrench_plot_decimation"] = "0"
     if wrench_enabled:
@@ -545,11 +545,15 @@ def setup(context):
         values["commissioning_disabled"] == "0"
         or LaunchConfiguration("load_motion_inactive").perform(context) == "true"
     ):
+        inactive = controllers
+    else:
+        inactive = ["inverted_pendulum"] if pendulum_mode else []
+    if inactive:
         nodes.append(
             Node(
                 package="controller_manager",
                 executable="spawner",
-                arguments=[*controllers, "--inactive", "--param-file", config],
+                arguments=[*inactive, "--inactive", "--param-file", config],
                 output="screen",
             )
         )

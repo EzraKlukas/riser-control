@@ -173,13 +173,18 @@ struct G5Axis {
         guard_.trip();
       ready_ = ready_ && !guard_.fault() ? 2. : 0.;
       velocity_ = ready_ ? virtual_velocity : 0.;
+      const bool physical_reverse = healthy && reverse_limit_ != 0.;
+      const bool physical_forward = healthy && forward_limit_ != 0.;
+      if ((velocity_ < 0 && physical_reverse) ||
+          (velocity_ > 0 && physical_forward))
+        velocity_ = 0.;
       if (ready_)
         virtual_position =
             std::clamp(virtual_position + velocity_ * dt, -virtual_half_travel,
                        virtual_half_travel);
       position_ = virtual_position;
-      reverse_limit_ = position_ <= -virtual_half_travel;
-      forward_limit_ = position_ >= virtual_half_travel;
+      reverse_limit_ = physical_reverse || position_ <= -virtual_half_travel;
+      forward_limit_ = physical_forward || position_ >= virtual_half_travel;
       if ((velocity_ < 0 && reverse_limit_) ||
           (velocity_ > 0 && forward_limit_))
         velocity_ = 0.;

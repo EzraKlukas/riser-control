@@ -23,11 +23,17 @@ int main(int argc, char **argv) {
   params.robot_description = R"(<robot name="balance_test">
     <link name="base"/><link name="board"/>
     <joint name="foot_plate_pitch" type="continuous"><parent link="base"/><child link="board"/></joint>
+    <link name="backboard"/>
+    <joint name="backboard_pitch" type="continuous"><parent link="base"/><child link="backboard"/></joint>
     <link name="lateral"/>
     <joint name="ml_angle" type="continuous"><parent link="base"/><child link="lateral"/></joint>
     <ros2_control name="balance" type="system"><hardware><plugin>mock_components/GenericSystem</plugin></hardware>
     <joint name="foot_plate_pitch"><param name="velocity_limit">0.1</param><state_interface name="valid"/><state_interface name="reverse_limit"/><state_interface name="forward_limit"/>
     <command_interface name="velocity"/><state_interface name="position"/><state_interface name="velocity"/>
+    </joint>
+    <joint name="backboard_pitch"><param name="velocity_limit">0.012</param>
+    <command_interface name="velocity"/><state_interface name="position"/><state_interface name="velocity"/>
+    <state_interface name="valid"/><state_interface name="reverse_limit"/><state_interface name="forward_limit"/>
     </joint>
     <joint name="ml_angle"><param name="velocity_limit">0.05</param>
     <command_interface name="velocity"/><state_interface name="position"/><state_interface name="velocity"/>
@@ -43,9 +49,7 @@ int main(int argc, char **argv) {
   const rclcpp_lifecycle::State lifecycle;
   for (const auto *mode : {"backboard", "footplate"}) {
     controller.get_node()->set_parameter(rclcpp::Parameter("mode", mode));
-    const auto expected =
-        std::string(mode) == "footplate" ? Callback::SUCCESS : Callback::ERROR;
-    if (controller.on_configure(lifecycle) != expected)
+    if (controller.on_configure(lifecycle) != Callback::SUCCESS)
       return 2;
   }
   const auto needed = controller.state_interface_configuration().names;
@@ -312,6 +316,20 @@ int main(int argc, char **argv) {
   values[11] = 2.;
   if (tick() != Result::ERROR || rate != 0.)
     return 23;
+  controller.on_deactivate(lifecycle);
+  controller.release_interfaces();
+  if (controller.on_cleanup(lifecycle) != Callback::SUCCESS ||
+      !node->set_parameter(rclcpp::Parameter("mode", "backboard")).successful ||
+      controller.on_configure(lifecycle) != Callback::SUCCESS ||
+      controller.command_interface_configuration().names !=
+          std::vector<std::string>{"backboard_pitch/velocity"})
+    return 24;
+  assign("backboard_pitch");
+  values = {0., 0., 1., 0., 0., 2., 1., 1.};
+  if (controller.on_activate(lifecycle) != Callback::SUCCESS ||
+      tick() != Result::OK || rate != 0. || !trigger(start) ||
+      tick() != Result::OK || rate <= 0. || rate > .012)
+    return 25;
   controller.on_deactivate(lifecycle);
   controller.release_interfaces();
   rclcpp::shutdown();

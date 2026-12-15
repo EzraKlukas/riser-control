@@ -7,8 +7,8 @@ force_plates: false
 el1124_positions: [8, 9]
 ed3078_positions: [6]
 # Opt in after checking field wiring and the downstream equipment's zero state.
-ed4072_positions: []
-el2124_positions: []
+ed4072_positions: [7]
+el2124_positions: [10]
 # Preserve the existing button interface on the first terminal.
 button_el1124_position: 8
 # Set a verified positive separation limit to enable calibrated real ML.
@@ -24,7 +24,7 @@ axes:
     max_acceleration_m_s2: 2.6
     max_travel_m: 0.180
     max_angular_velocity_rad_s: 0.15
-    calibration_speed_m_s: 0.02
+    calibration_speed_m_s: 0.01
     calibration_switch_span_m: 0.154
     calibration_max_travel_m: 0.18
     torque_angle_fwd_coef: [-57.6051, -5.4555, 1.5237, 0.4987]
@@ -62,19 +62,16 @@ axes:
     alias: 0
     product_code: 0x0000000a  # R88D-KN15H-ECT
     serial: 0x10040034
-    # Fill in the installed motor's nameplate value before powered checkout.
-    rated_torque_nm: null
-    # Provisional commissioning values. Confirm gearing and limits on the rig.
+    rated_torque_nm: 4.77
     command_units_per_revolution: 1048576
-    metres_per_revolution: 0.010
-    # Same stroke convention as the CAD model. Verify on the real mechanism.
-    encoder_to_cad_sign: 1
-    max_angular_velocity_rad_s: 0.012
-    max_velocity_m_s: 0.40
-    max_acceleration_m_s2: 4.0
+    metres_per_revolution: 0.016
+    encoder_to_cad_sign: -1
+    max_angular_velocity_rad_s: 0.012 # FILL
+    max_velocity_m_s: 0.40 # FILL
+    max_acceleration_m_s2: 4.0 # FILL
     max_travel_m: 0.180
-    calibration_speed_m_s: 0.075
-    calibration_switch_span_m: 0.664
-    calibration_max_travel_m: 0.70
+    calibration_speed_m_s: 0.01 # INITIAL
+    calibration_switch_span_m: 0.664 # GUESS
+    calibration_max_travel_m: 0.70 # OVERESTIMATE
     torque_angle_fwd_coef: [0., 0., 0., 0.]
     torque_angle_rev_coef: [0., 0., 0., 0.]

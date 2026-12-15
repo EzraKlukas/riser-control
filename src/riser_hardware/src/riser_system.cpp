@@ -148,7 +148,7 @@ class RiserSystem final : public hardware_interface::SystemInterface {
   double wrench_capture_active_ = 0.;
   struct DriveCapture {
     double velocity_claimed = 0, calibrating = 0, limit_blocked = 0;
-    double controlword = NAN, target_velocity = NAN, mode = NAN;
+    double controlword = NAN, target_velocity = NAN, mode = NAN, torque_offset = NAN;
   };
   std::array<DriveCapture, 4> drive_capture_;
   double ml_claim_ = 0, recording_shutdown_ = 0;
@@ -437,6 +437,8 @@ class RiserSystem final : public hardware_interface::SystemInterface {
 
   void start_capture() {
     auto bindings = state_bindings<StateBinding>();
+    for (const auto &terminal : field_terminals_)
+      terminal.bind_capture(bindings);
     const auto command = CapturePhase::Command;
     const auto sent = CapturePhase::Send;
     dc_profile_.bind(bindings);
@@ -482,6 +484,8 @@ class RiserSystem final : public hardware_interface::SystemInterface {
       bindings.emplace_back(axis.name, "pdo_controlword", &drive.controlword,
                             sent);
       bindings.emplace_back(axis.name, "pdo_mode", &drive.mode, sent);
+      bindings.emplace_back(axis.name, "pdo_torque_offset_raw", &drive.torque_offset,
+                            sent);
     }
     for (auto &pitch : pitch_joints_) {
       if (!pitch.declared)
@@ -509,6 +513,7 @@ class RiserSystem final : public hardware_interface::SystemInterface {
       for (size_t i = 0; i < elm_.headers.size(); ++i) {
         const auto channel = "channel_" + std::to_string(i + 1);
         bindings.emplace_back("elm", channel + "_status", &elm_.headers[i]);
+        bindings.emplace_back("elm", channel + "_raw_counts", &elm_.raw_counts[i]);
         bindings.emplace_back("elm", channel + "_counter_delta",
                               &elm_.counter_delta[i]);
       }
@@ -635,6 +640,7 @@ class RiserSystem final : public hardware_interface::SystemInterface {
       drive.controlword = pdo::read_u16(data_ + axis.cw_);
       drive.target_velocity = pdo::read_s32(data_ + axis.target_);
       drive.mode = EC_READ_S8(data_ + axis.mode_);
+      drive.torque_offset = pdo::read_s16(data_ + axis.torque_offset_cmd_);
     }
     if (!wrench_capture_.empty() && wrench_capture_.back() != 1.)
       std::fill(wrench_capture_.begin(), wrench_capture_.end() - 1, NAN);
@@ -925,6 +931,19 @@ public:
       if (!master_)
         throw std::runtime_error("request master failed");
       const auto slaves = check_topology();
+      // IgH 1.6 chooses its reference during the bus scan and does not
+      // reliably apply a later ecrt_master_select_reference_clock request.
+      const auto first_drive = std::find_if(slaves.begin(), slaves.end(), [](const auto &slave) {
+        return slave.vendor == kOmronVendor && supported_g5_product(slave.product);
+      });
+      const auto reference_position = static_cast<uint32_t>(first_drive - slaves.begin());
+      if (std::none_of(axes_.begin(), axes_.end(), [&](const auto &axis) {
+            return integer(axis.name + "_position") == reference_position;
+          }))
+        throw std::runtime_error(
+            "Include the first connected G5 at ring position " +
+            std::to_string(reference_position) +
+            " in enabled_axes to keep the IgH distributed-clock reference configured");
       const bool capture = info_.hardware_parameters.count("profile_dir") &&
                            !info_.hardware_parameters.at("profile_dir").empty();
       if (capture) {

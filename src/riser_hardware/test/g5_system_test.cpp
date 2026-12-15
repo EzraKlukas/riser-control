@@ -324,6 +324,17 @@ int exercise(unsigned enabled, bool inhibited, bool calibrated) {
   }
   riser_hardware::RiserSystem hw;
   rclcpp_lifecycle::State state;
+  if (enabled == 4) {
+    auto top_only = params;
+    auto &joints = top_only.hardware_info.joints;
+    std::erase_if(joints, [](const auto &joint) { return joint.name != "top_motor"; });
+    riser_hardware::RiserSystem top_hardware;
+    count = slaves.size();
+    if (top_hardware.on_init(top_only) != Callback::SUCCESS ||
+        top_hardware.on_configure(state) == Callback::SUCCESS ||
+        domains_created != 0)
+      return 41;
+  }
   if (hw.on_init(params) != Callback::SUCCESS)
     return 1;
   count = enabled - 1;
@@ -675,8 +686,8 @@ int main(int argc, char **argv) {
   elm.domain = &domain;
   elm.slave = &slaves[0];
   elm.data = domain.bytes.data();
-  elm.status = {1, 9, 17};
-  elm.sample = {5, 13, 21};
+  elm.status = {1, 9, 17, 33};
+  elm.sample = {5, 13, 21, 37};
   elm.timestamp_lo = 25;
   elm.timestamp_hi = 29;
   pdo::write_u32(domain.bytes.data() + elm.timestamp_lo, 0xfedcba98);
@@ -697,6 +708,7 @@ int main(int argc, char **argv) {
     pdo::write_u16(domain.bytes.data() + offset, 0x5001); // Counter and diagnostic notice.
   elm.read(true, true);
   if (elm.valid != 1 || elm.counter_delta[0] != 1 ||
+      elm.raw_counts[3] != -7 || elm.headers[3] != 0x5001 ||
       elm.timestamp.lo != 0xfedcba98 || elm.timestamp.hi != 0x76543210 ||
       elm.left != std::array<double, 6>{-10, -16, -2.25, -5, 0, 0})
     return 9;

@@ -50,19 +50,19 @@ public:
 
 private:
   static constexpr size_t kCapacity = 8192;
-  static constexpr size_t kMaxStates = 256;
   struct Sample {
     int64_t acquisition_ns = 0;
     int64_t entry_ns = 0, interval_ns = 0, read_ns = 0, update_ns = 0;
     int64_t write_ns = 0, cycle_ns = 0, command_offset_ns = 0;
     uint64_t sequence = 0, dropped = 0;
     int write_errors = 0;
-    std::array<double, kMaxStates> states{};
   };
   using Ring = std::array<Sample, kCapacity>;
 
   std::unique_ptr<Ring> ring_;
+  std::unique_ptr<double[]> ring_values_;
   std::vector<StateBinding> bindings_;
+  std::vector<double> sample_values_;
   Sample sample_;
   Clock::time_point read_entry_, read_end_, acquisition_;
   std::array<std::vector<size_t>, 3> phase_fields_;

@@ -174,5 +174,27 @@ int main() {
     if (pdo::read_u16(data + a.cw_) || pdo::read_s32(data + a.target_) ||
         staged_torque())
       return 20;
+    a.guard_.reset();
+    a.virtual_half_travel = 1.;
+    a.virtual_position = 0.;
+    a.virtual_velocity = .5;
+    pdo::write_u16(data + a.sw_, 0x40);
+    pdo::write_u32(data + a.dio_, 2u);
+    const auto read_inhibited = [&] {
+      a.read(data, true, slave, domain, std::chrono::milliseconds(1), .001,
+             1000000, true, 100, 100, 1);
+    };
+    read_inhibited();
+    if (a.forward_limit_ != 1 || a.reverse_limit_ != 0 ||
+        a.velocity_ != 0 || a.virtual_position != 0)
+      return 21;
+    a.virtual_velocity = -.5;
+    read_inhibited();
+    if (a.velocity_ != -.5 || a.virtual_position >= 0)
+      return 22;
+    a.virtual_position = -1.;
+    read_inhibited();
+    if (a.forward_limit_ != 1 || a.reverse_limit_ != 1 || a.velocity_ != 0)
+      return 23;
   }
 }

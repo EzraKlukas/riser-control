@@ -37,15 +37,19 @@ int main() {
       // The low bits would be lost if stored as one DynamicJointState double.
       constexpr uint64_t dc_ns = 0xfedcba9876543211;
       timestamp.set(dc_ns);
-      const auto path = profile.start(
-          directory,
-          {{"drive", "position", &position},
+      std::vector<riser_hardware::StateBinding> fields{
+           {"drive", "position", &position},
            {"ethercat_slave_0", "dc_0910_ns_lo", &timestamp.lo},
            {"ethercat_slave_0", "dc_0910_ns_hi", &timestamp.hi},
            {"drive", "command", &command, CapturePhase::Command},
            {"drive", "staged", &staged, CapturePhase::Send},
-           {"ankle_wrench", "force.z", &wrench, CapturePhase::Send}},
-          1'000'000, true);
+           {"ankle_wrench", "force.z", &wrench, CapturePhase::Send}};
+      std::vector<double> extra(session ? 384 : 0);
+      for (size_t i = 0; i < extra.size(); ++i) {
+        extra[i] = static_cast<double>(i);
+        fields.emplace_back("wide_profile", std::to_string(i), &extra[i]);
+      }
+      const auto path = profile.start(directory, std::move(fields), 1'000'000, true);
       const auto name = std::filesystem::path(path).filename().string();
       if (!std::regex_match(name, capture_name))
         throw std::runtime_error("Unexpected capture directory name: " + name);
@@ -89,7 +93,8 @@ int main() {
           value("cycle", "command_after_acquisition_ns") != 100'000. ||
           value("drive", "position") != 2. || value("drive", "command") != 4. ||
           value("drive", "staged") != 5. ||
-          value("ankle_wrench", "force.z") != 6.)
+          value("ankle_wrench", "force.z") != 6. ||
+          (session && value("wide_profile", "383") != 383.))
         throw std::runtime_error("The captured cycle has incorrect values");
     }
   } catch (const std::exception &error) {

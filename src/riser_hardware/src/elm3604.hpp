@@ -24,8 +24,8 @@ struct Elm3604 {
   ec_domain_t *domain = nullptr;
   ec_slave_config_t *slave = nullptr;
   const uint8_t *data = nullptr;
-  std::array<unsigned, 3> status{}, sample{};
-  std::array<int, 3> previous_counter{-1, -1, -1};
+  std::array<unsigned, 4> status{}, sample{};
+  std::array<int, 4> previous_counter{-1, -1, -1, -1};
   std::array<double, 3> uv_per_v_per_count{};
   std::array<std::array<double, 6>, 6> matrix{};
   std::array<double, 6> left{};
@@ -33,7 +33,7 @@ struct Elm3604 {
   TimestampWords timestamp;
   double valid = 0, left_mask = 0b001110;
   double wkc = NAN, wc_state = NAN, operational = 0;
-  std::array<double, 3> headers{}, counter_delta{};
+  std::array<double, 4> headers{}, counter_delta{}, raw_counts{};
 
   bool configure(ec_master_t *master, unsigned position,
                  const std::string &coefficients, const std::string &amplifier,
@@ -70,6 +70,11 @@ struct Elm3604 {
           ecrt_slave_config_sdo16(slave, settings, 0x03, 0) ||
           ecrt_slave_config_sdo16(slave, settings, 0x2e, 0))
         return false;
+    }
+    // The fourth channel is part of the terminal's fixed cyclic map.
+    // Capture it without changing the three-channel wrench calculation.
+    const auto channel_count = capture ? sample.size() : channel_field.size();
+    for (unsigned i = 0; i < channel_count; ++i) {
       const uint16_t object = 0x6000 + 16 * i;
       const int header =
           ecrt_slave_config_reg_pdo_entry(slave, object, 1, domain, nullptr);
@@ -104,6 +109,7 @@ struct Elm3604 {
       timestamp = {};
       headers.fill(NAN);
       counter_delta.fill(NAN);
+      raw_counts.fill(NAN);
     }
     ec_domain_state_t working_counter{};
     ec_slave_config_state_t state{};
@@ -128,21 +134,27 @@ struct Elm3604 {
     }
     bool fresh = true;
     std::array<double, 6> signals{};
-    for (unsigned i = 0; i < channel_field.size(); ++i) {
+    const auto channel_count = profile ? sample.size() : channel_field.size();
+    for (unsigned i = 0; i < channel_count; ++i) {
       const uint16_t header = pdo::read_u16(data + status[i]);
       const int counter = header >> 14;
+      const auto counts = pdo::read_s32(data + sample[i]);
       if (profile) {
         headers[i] = header;
+        raw_counts[i] = counts;
         if (previous_counter[i] >= 0)
           counter_delta[i] = (counter + 4 - previous_counter[i]) % 4;
+      }
+      if (i >= channel_field.size()) {
+        previous_counter[i] = counter;
+        continue;
       }
       // Bit 12 announces a new diagnostic message, independently of PDO
       // validity.
       fresh &= previous_counter[i] >= 0 && counter != previous_counter[i] &&
                (header & 0xff) == 1 && !(header & 0x2700);
       previous_counter[i] = counter;
-      signals[channel_field[i]] =
-          pdo::read_s32(data + sample[i]) * uv_per_v_per_count[i];
+      signals[channel_field[i]] = counts * uv_per_v_per_count[i];
     }
     for (unsigned row = 0; row < left.size(); ++row) {
       left[row] = 0;
