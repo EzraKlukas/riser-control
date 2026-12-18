@@ -1,4 +1,5 @@
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -65,3 +66,11 @@ def test_mismatched_revision_refused(monkeypatch):
     monkeypatch.setattr(remote, "command", lambda argv: "c" * 40)
     with pytest.raises(RuntimeError, match="match"):
         remote.start(None, TOKEN, COMMIT)
+
+
+def test_bus_diagnostics_decode_non_utf8_descriptions(tmp_path, monkeypatch):
+    monkeypatch.setattr(remote, "WORKSPACE", tmp_path)
+    command = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'0  0:0  PREOP  +  Sensor \\xb1')"]
+    output = remote.command(command)
+    assert output.split()[2] == "PREOP"
+    assert output.endswith("\ufffd")

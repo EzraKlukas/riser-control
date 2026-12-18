@@ -22,7 +22,7 @@ ETHERCAT = "/opt/etherlab/bin/ethercat"
 
 def command(argv, timeout=15):
     result = subprocess.run(
-        argv, cwd=WORKSPACE, text=True, stdout=subprocess.PIPE,
+        argv, cwd=WORKSPACE, encoding="utf-8", errors="replace", stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, timeout=timeout,
     )
     if result.stderr:
