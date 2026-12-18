@@ -2,9 +2,9 @@
 
 ## Stage 1 — independent console, lifecycle, shared session
 
-2026-12-18. Stage 1 implementation checkpoint, local Gazebo and stand-in
-acceptance passed. Actual robot launch acceptance is pending a matched
-deployment. Stage 2 has not started.
+2026-12-18. Stage 1 acceptance passed on local Gazebo, stand-ins and the real
+EtherCAT bus with the existing servo-disabled commissioning mode. Stage 2
+has not started. See the matched-revision acceptance addendum below.
 
 - Implementation commit `61aa514b0507e8d193e39da8b77b94b5ef4eaf76`, based
   on workstation `6c44082a70775559086abe0d0fb9e3bad7e659d2` (development).
@@ -74,23 +74,71 @@ from the workspace. Source `/opt/ros/jazzy/setup.bash` for build, and
   Active no, reference clock Slave 0, link UP. Remote node list was empty at
   diagnostic time. No inferred physical power state.
 
-### Remaining acceptance and next stage
+### Remaining limitations and next stage
 
-1. Review the checkpoint and reconcile workstation/riserms branches and the
-   existing local axes configuration with Ezra. User controls push. Build
-   matching clean intended deployment on riserms, verify exact SHA and package
-   prefixes. Only then exercise the Stage 1 robot launch/attach, inhibited
-   feedback, calibration if feasible, ordered shutdown and reconnect using
-   the existing disabled flag and explicitly confirmed physically OFF servo
-   power. External ownership remains read-only. A restarted GUI attaches read-only;
+1. External ownership remains read-only. A restarted GUI attaches read-only;
    recovery of ownership after GUI process death is a remaining limitation.
+   The real-bus test covered owned startup, observed feedback, virtual
+   calibration and ordered shutdown; restart was verified on Gazebo and the
+   SSH stand-in.
 2. Local GUI requires shutdown before normal close. Remote process persists
    independently. The local isolated process group handles the Gazebo server
    left behind by the launch wrapper. IP state currently displays controller
    lifecycle only; authoritative experimental state arrives in Stage 3.
-3. Stage 2 remains the next implementation stage after Stage 1 acceptance.
+3. Stage 2 is the next implementation stage.
    Implement servo_disabled rename, reference-only bottom DC participation,
    actual motion claims and System/Motion commissioning diagnostics per handoff.
    Do not infer physical actuation, signs, power or brake safety.
 
 Quickstart: [riser_operator README](../src/riser_operator/README.md).
+
+
+## Matched-revision real-bus acceptance — 2026-12-18
+
+- Ezra reconciled the branches and committed the existing bottom torque-angle
+  coefficient change. Both clean checkouts were verified at
+  `c534858dc600f5248b329463f137340c391b20da`.
+  Built `riser_bringup riser_operator` on both hosts using
+  `colcon build --symlink-install --packages-select riser_bringup riser_operator --event-handlers console_direct+`.
+  The existing riserms hardware build has `RISER_WITH_IGH=ON`; its code did
+  not change. Checked package prefixes under `~/riser-control/install`.
+- Initial GUI preflight failed before launch because EtherCAT descriptions
+  contained byte 0xb1. Status reported absent, master inactive, all 11
+  slaves PREOP. Fixed diagnostic decoding with a focused regression test in
+  `bc96aca2190b85a5d598989b004d3a30155e7569`.
+  Ezra pushed and synchronized both hosts to that exact clean SHA.
+  Rebuilt the operator on riserms and the operator/bringup on riserhost.
+  Actual read-only `remote_session.bus_idle()` then returned True.
+- Final regression command from the previous section: **36 passed**.
+  Build succeeded with no project compile warnings.
+- Actual acceptance ran the PySide6 Window for riserms offscreen from the
+  Jazzy container with `ROS_DOMAIN_ID=0` (existing lab domain).
+  Verified clean SHA, empty manager graph, master idle/inactive, all 11 slaves
+  PREOP, and user-confirmed physical servo power OFF before launch.
+  Launch was `ros2 launch riser_bringup ethercat.launch.py drive_backend:=real commissioning_disabled:=1 enabled_axes:=bottom pendulum_mode:=footplate force_plates:=true load_motion_inactive:=true operator_session:=2fc878309e8943889ea48d17fe7da2d9`.
+  GUI matched token and real graph, observed bottom ready=2, feedback_valid=1,
+  controlword=0, statusword=608 (0x0260), fault_code=0, host_fault=0,
+  target_velocity_counts_s=0. Bottom ring position 0 and terminals 4–10 OP;
+  excluded motor positions 1–3 PREOP; DC reference slave 0.
+- Strict calibration activation response ok=true. Only bottom velocity and
+  calibration resources were claimed by calibration; ankle-wrench capture
+  claim remained active. Virtual limits -0.077000 m and +0.077000 m,
+  midpoint 0.000000 m, `result.bottom_motor.valid=true`, strict deactivation
+  accepted and controller observed inactive. Final virtual position
+  approximately -0.0000005 m and actual encoder counts -6 (unchanged from
+  initial sampled counts); controlword 0, statusword 0x0260.
+- GUI Shutdown invoked the existing ordered script, set RiserSystem inactive
+  then unconfigured, and interrupted the verified launch. Driver summary:
+  OP=42188, incomplete=0, enabled=0, faulted=0, WKC incomplete counts all 0,
+  longest burst=0, actual encoder range [-7,-5], max interval 1155590 ns.
+  Final independent diagnostics: master Idle/Active no, all 11 slaves PREOP,
+  four drives each status 0x0260 and error/detail 0x0000, empty ROS graph.
+  Target status `exited`, `ordered_stop=true`, `idle_confirmed=true`.
+  The existing ROS controller manager emitted duplicate-cleanup warnings
+  and pal_statistics invalid-context errors during process teardown;
+  both owned processes exited cleanly and final bus checks passed.
+- Local log `~/.local/state/riser_operator/20261218T120527095159.log`;
+  target log `~/.local/state/riser_operator/robot/2fc878309e8943889ea48d17fe7da2d9.log`.
+  Failed preflight log `~/.local/state/riser_operator/20261218T120310991999.log`.
+  No powered motion, SDO writes, service/module installation, or physical
+  sign/mechanism verification. Physical actuation remains outside scope.
