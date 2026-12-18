@@ -6,7 +6,7 @@ from copy import deepcopy
 from math import isfinite
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
 
 import yaml
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
@@ -502,7 +502,9 @@ def setup(context):
         if backend == "real"
         else "mock_components/GenericSystem"
     )
-    description = f"""<robot name="g5_bench"><link name="base"/>{"".join(links + joints)}
+    session = LaunchConfiguration("operator_session").perform(context)
+    session_attribute = f" operator_session={quoteattr(session)}" if session else ""
+    description = f"""<robot name="g5_bench"{session_attribute}><link name="base"/>{"".join(links + joints)}
       <ros2_control name="RiserSystem" type="system"><hardware><plugin>{driver}</plugin>{parameters}
       <param name="calculate_dynamics">true</param><param name="cycle_ns">1000000</param></hardware>
       {"".join(resources)}</ros2_control></robot>"""
@@ -582,6 +584,7 @@ def setup(context):
 def generate_launch_description():
     args = [DeclareLaunchArgument(key, default_value="0") for key in ["master_index"]]
     args += [
+        DeclareLaunchArgument("operator_session", default_value=""),
         DeclareLaunchArgument(
             "load_motion_inactive", default_value="false", choices=["true", "false"]
         ),

@@ -24,6 +24,13 @@ In each additional terminal, source ROS and `install/setup.bash`.
 For the stock IgH G5 backend and laptop console, see the
 [G5 commissioning checklist](reports/g5-motion-bringup.md).
 
+## Operator GUI
+
+The native PySide6 operator console is available for local Gazebo lifecycle
+and an inhibited robot SSH session adapter. See the [operator quickstart](src/riser_operator/README.md)
+and [implementation checkpoint](docs/operator_gui_progress.md). The existing
+commissioning console below remains available.
+
 ## Launch Gazebo
 
 ```bash

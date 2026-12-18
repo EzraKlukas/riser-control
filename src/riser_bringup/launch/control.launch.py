@@ -3,6 +3,7 @@
 import os
 from copy import deepcopy
 from tempfile import NamedTemporaryFile
+import xml.etree.ElementTree as ET
 
 import yaml
 from pathlib import Path
@@ -185,6 +186,12 @@ def setup(context):
             ),
         },
     ).toxml()
+    operator_session = LaunchConfiguration("operator_session").perform(context)
+    if operator_session:
+        # Identify the exact description published by an owned operator launch.
+        root = ET.fromstring(description)
+        root.set("operator_session", operator_session)
+        description = ET.tostring(root, encoding="unicode")
     actions = cleanup + [
         Node(
             package="robot_state_publisher",
@@ -388,6 +395,7 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument("pendulum_mode", default_value="",
                                   choices=["", "footplate", "backboard", "ml"]),
+            DeclareLaunchArgument("operator_session", default_value=""),
             DeclareLaunchArgument("motion", default_value="true", choices=["true", "false"]),
             DeclareLaunchArgument(
                 "human", default_value="false", choices=["true", "false"]
