@@ -29,8 +29,8 @@ axes:
     calibration_speed_m_s: 0.01
     calibration_switch_span_m: 0.154
     calibration_max_travel_m: 0.18
-    torque_angle_fwd_coef: [-57.6051, -5.4555, 1.5237, 0.4987]
-    torque_angle_rev_coef: [0., -6.5378, 1.1393, 0.1987]
+    torque_angle_fwd_coef: [0., 0., 0., 0.]
+    torque_angle_rev_coef: [0., 0., 0., 0.]
   hip:
     position: 1
     alias: 0
